@@ -38,6 +38,13 @@ Sub-sections:
 
 Global components (`.btn`, `.card`, `.modal`, `.toast`, etc.) are unprefixed. New features with >3 classes get a prefix.
 
+## Design language
+- Ink on paper: structure comes from hairlines and type, not shadows or tinted panels.
+- **Colour is reserved for meaning** (food-cost status, allergens, overdue, sync). Primary actions and selected toggles are ink: `background: var(--ink); color: var(--on-ink)`. Brand green (`--primary`) only marks *where you are* (active nav, today, "now") and focus rings.
+- Type: `--font-display` (Fraunces) for page titles and dish/menu names; `--font` (IBM Plex Sans) for UI; `--font-mono` (IBM Plex Mono, uppercase, letter-spaced, ~0.7rem) for section labels and overlines. Fonts are self-hosted in `public/fonts` and precached by the service worker.
+- Chips and badges are small rectangles (`border-radius: 4px` / `var(--radius-sm)`), not pills. No gradients, no entrance animations.
+- Never use `--primary-dark` as a text colour (it does not change in dark mode); use `--text`.
+
 ## Design tokens
 - All in `:root`. Use `--primary-rgb`, `--danger-rgb`, `--warning-rgb`, `--success-rgb` for `rgba()` tinted backgrounds.
 - Dark mode: `[data-theme="dark"]` block below `:root`. Component-specific dark overrides at end of that block under `/* --- Component-specific dark overrides --- */`.

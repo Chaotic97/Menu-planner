@@ -4,6 +4,7 @@
  */
 
 const { getGeminiModel } = require('./ai/geminiClient');
+const { today } = require('./clock');
 const { isConfigured } = require('./ai/vertexClient');
 const { GEMINI_MODEL: MODEL } = require('./ai/models');
 const sharp = require('sharp');
@@ -51,13 +52,13 @@ async function buildSystemPrompt() {
   const ingredientNames = ingredients.map(i => i.name).join(', ');
   const menuList = menus.map(m => `${m.name} (id:${m.id})`).join(', ');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const todayDate = today();
 
   return `You are a kitchen document parser for PlateStack, a chef-focused menu planning app.
 
 You are analyzing a photo of a handwritten ChefSheet — a freeform notepad that chefs scribble on during shifts. There are no labeled sections. Read every line and classify each item by what the chef meant based on the language they used.
 
-TODAY'S DATE: ${today}
+TODAY'S DATE: ${todayDate}
 When dates are written as relative terms (e.g. "tomorrow", "Monday", "next week"), resolve them relative to today.
 
 KNOWN DISHES: ${dishNames || '(none)'}
@@ -192,7 +193,7 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
       switch (action.type) {
       case 'task': {
         const title = action.parsed.title || action.raw_text;
-        const date = action.parsed.date || new Date().toISOString().slice(0, 10);
+        const date = action.parsed.date || today();
         const priority = action.parsed.priority || 'medium';
         const timingBucket = action.parsed.timing_bucket || 'during_service';
         const result = await db.prepare(
@@ -207,7 +208,7 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
       case 'service_note': {
         const title = action.parsed.title || '';
         const content = action.parsed.content || action.raw_text;
-        const date = action.parsed.date || new Date().toISOString().slice(0, 10);
+        const date = action.parsed.date || today();
         const shift = action.parsed.shift || 'all';
         const validShifts = ['all', 'am', 'lunch', 'pm', 'prep'];
         const safeShift = validShifts.includes(shift) ? shift : 'all';
@@ -230,8 +231,8 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
           break;
         }
 
-        const menu = await db.prepare('SELECT id FROM menus WHERE name LIKE ? AND deleted_at IS NULL').get(`%${menuName}%`);
-        const dish = await db.prepare('SELECT id FROM dishes WHERE name LIKE ? AND deleted_at IS NULL').get(`%${dishName}%`);
+        const menu = await db.prepare('SELECT id FROM menus WHERE name ILIKE ? AND deleted_at IS NULL').get(`%${menuName}%`);
+        const dish = await db.prepare('SELECT id FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL').get(`%${dishName}%`);
 
         if (!menu || !dish) {
           results.push({ type: 'menu_change', error: `Could not find ${!menu ? 'menu' : 'dish'}`, raw: action.raw_text });
@@ -256,7 +257,7 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
       }
       case 'order': {
         const title = `[ORDER] ${action.parsed.title || action.raw_text}`;
-        const date = action.parsed.date || new Date().toISOString().slice(0, 10);
+        const date = action.parsed.date || today();
         const result = await db.prepare(
           'INSERT INTO tasks (title, type, source, priority, due_date) VALUES (?, ?, ?, ?, ?)'
         ).run(title, 'custom', 'manual', 'high', date);
@@ -275,7 +276,7 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
           break;
         }
 
-        const dish = await db.prepare('SELECT id, chefs_notes FROM dishes WHERE name LIKE ? AND deleted_at IS NULL').get(`%${dishName}%`);
+        const dish = await db.prepare('SELECT id, chefs_notes FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL').get(`%${dishName}%`);
         if (!dish) {
           results.push({ type: 'recipe_note', error: `Dish not found: ${dishName}`, raw: action.raw_text });
           break;
@@ -283,7 +284,7 @@ async function executeActions(chefsheetId, actions, broadcastFn) {
 
         const existingNotes = dish.chefs_notes || '';
         const separator = existingNotes ? '\n\n' : '';
-        const dateStamp = new Date().toISOString().slice(0, 10);
+        const dateStamp = today();
         const updatedNotes = `${existingNotes}${separator}[${dateStamp}] ${note}`;
         await db.prepare('UPDATE dishes SET chefs_notes = ? WHERE id = ?').run(updatedNotes, dish.id);
         results.push({ type: 'recipe_note', dishId: dish.id, note });

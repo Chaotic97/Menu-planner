@@ -4,6 +4,7 @@ import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { createActionMenu } from '../components/actionMenu.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
 
@@ -41,7 +42,7 @@ function getPhaseIcon(phaseId) {
 export async function renderToday(container) {
   container.innerHTML = loadingHTML('Loading...');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   let data;
   let phases;
   let menus = [];

@@ -10,6 +10,7 @@ import { ALLERGEN_LIST, CATEGORY_ORDER, capitalize } from '../data/allergens.js'
 import { printSheet } from '../utils/printSheet.js';
 import { loadingHTML } from '../utils/loadingState.js';
 import { openDrawerWithPrompt } from '../components/chatDrawer.js';
+import { todayStr, toLocalDateStr } from '../utils/dates.js';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -17,7 +18,7 @@ const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 function isHouseMenu(menu) { return menu.menu_type === 'standard'; }
 function isEventPast(eventDate) {
   if (!eventDate) return false;
-  return eventDate < new Date().toISOString().slice(0, 10);
+  return eventDate < todayStr();
 }
 function formatEventDate(dateStr) {
   if (!dateStr) return '';
@@ -30,7 +31,7 @@ function getNextMonday() {
   const day = d.getDay();
   const diff = day === 0 ? 1 : 8 - day;
   d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
+  return toLocalDateStr(d);
 }
 
 function formatWeekLabel(mondayStr) {

@@ -64,8 +64,14 @@ export async function renderDishView(container, dishId) {
 
   // Cost summary — just totals, not full table
   function renderCostSummary() {
-    if (!dish.cost || !dish.cost.totalCost) return '';
-    const combined = dish.cost.combinedTotal ?? dish.cost.totalCost;
+    const combined = dish.cost ? (dish.cost.combinedTotal ?? dish.cost.totalCost ?? 0) : 0;
+    // Price set but nothing costed yet: show the price and say what's missing,
+    // rather than rendering an empty card.
+    if (!combined) {
+      if (!dish.suggested_price) return '';
+      return `<div class="dv-cost-row"><span>Selling price</span><span>$${Number(dish.suggested_price).toFixed(2)}</span></div>
+        <p class="dv-cost-hint">Add ingredient costs to see the food cost %.</p>`;
+    }
     const costPerPortion = dish.cost.costPerPortion ?? combined;
     const batchYield = dish.cost.batchYield || 1;
     const pct = dish.food_cost_percent;
@@ -92,7 +98,7 @@ export async function renderDishView(container, dishId) {
 
   container.innerHTML = `
     <div class="page-header">
-      <a href="${backTo}" class="btn btn-back">&larr; Back</a>
+      <a href="${escapeHtml(backTo)}" class="btn btn-back">&larr; Back</a>
       <h1 class="dv-title">${escapeHtml(dish.name)}</h1>
       <div class="header-actions">
         <a href="#/dishes/${dish.id}/edit" class="btn btn-primary">Edit</a>
@@ -207,7 +213,7 @@ export async function renderDishView(container, dishId) {
       <!-- Right / sidebar column -->
       <div class="dv-sidebar">
 
-        ${(dish.cost && (dish.cost.totalCost || dish.suggested_price)) ? `
+        ${(dish.cost && (dish.cost.combinedTotal || dish.cost.totalCost || dish.suggested_price)) ? `
           <div class="dv-card">
             <h3 class="dv-card-title">Costing</h3>
             ${renderCostSummary()}

@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const { today: clockToday, nowHHMM: clockNowHHMM, addDays } = require('../services/clock');
 const { getDb } = require('../db/database');
 const asyncHandler = require('../middleware/asyncHandler');
 
@@ -84,9 +85,8 @@ router.put('/preferences', asyncHandler(async (req, res) => {
 // GET /api/notifications/pending — items needing notification right now
 router.get('/pending', asyncHandler(async (req, res) => {
   const db = await getDb();
-  const today = new Date().toISOString().slice(0, 10);
-  const now = new Date();
-  const nowHHMM = now.toTimeString().slice(0, 5);
+  const today = clockToday();
+  const nowHHMM = clockNowHHMM();
 
   // Overdue tasks
   const overdue = await db.prepare(`
@@ -116,9 +116,7 @@ router.get('/pending', asyncHandler(async (req, res) => {
   `).get(today);
 
   // Expiring specials (ending within 2 days)
-  const twoDaysOut = new Date(now);
-  twoDaysOut.setDate(twoDaysOut.getDate() + 2);
-  const twoDaysStr = twoDaysOut.toISOString().slice(0, 10);
+  const twoDaysStr = addDays(today, 2);
 
   const expiringSpecials = await db.prepare(`
     SELECT ws.id, ws.week_end, ws.notes, d.name AS dish_name

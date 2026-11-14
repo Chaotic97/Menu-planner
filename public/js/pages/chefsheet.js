@@ -4,6 +4,7 @@ import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { printSheet } from '../utils/printSheet.js';
 import { loadingHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 function statusBadge(status) {
   const colors = { pending: '#546e7a', parsed: '#2e7d32', confirmed: '#1565c0', failed: '#c62828' };
@@ -12,7 +13,7 @@ function statusBadge(status) {
 }
 
 function buildPrintTemplate() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   return `<!DOCTYPE html>
 <html><head><style>
   @page { margin: 12mm; size: A4; }

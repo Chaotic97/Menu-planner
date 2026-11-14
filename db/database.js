@@ -1,4 +1,10 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
+
+// node-postgres returns BIGINT (COUNT/SUM results) and NUMERIC as strings by
+// default. Every count in this app fits comfortably in a JS number, and the
+// routes/frontend expect numbers (the SQLite-era behaviour), so parse them.
+types.setTypeParser(types.builtins.INT8, (v) => (v === null ? null : parseInt(v, 10)));
+types.setTypeParser(types.builtins.NUMERIC, (v) => (v === null ? null : parseFloat(v)));
 const path = require('path');
 const fs = require('fs');
 
@@ -19,11 +25,19 @@ function convertPlaceholders(sql) {
  * Statement wrapper — provides .get(), .all(), .run() with async pg queries.
  * Mirrors the old sql.js StmtWrapper API but returns promises.
  */
+// Tables with composite/natural primary keys — there is no `id` to return, so
+// auto-appending `RETURNING id` to an INSERT would fail with
+// 'column "id" does not exist'.
+const TABLES_WITHOUT_ID = new Set([
+  'schema_version', 'settings', 'dish_allergens', 'ingredient_allergens', 'dish_tags',
+]);
+
 class StmtWrapper {
   constructor(queryFn, sql) {
     this._query = queryFn;
     this._sql = convertPlaceholders(sql);
-    this._isInsert = /^\s*INSERT\s/i.test(sql);
+    const insert = /^\s*INSERT\s+INTO\s+"?(\w+)"?/i.exec(sql);
+    this._isInsert = !!insert && !TABLES_WITHOUT_ID.has(insert[1].toLowerCase());
   }
 
   async get(...params) {
@@ -192,4 +206,4 @@ function getDb() {
   return initPromise;
 }
 
-module.exports = { getDb };
+module.exports = { getDb, DbWrapper, TxWrapper, StmtWrapper };

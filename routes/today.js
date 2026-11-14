@@ -1,4 +1,5 @@
 const express = require('express');
+const { today: clockToday } = require('../services/clock');
 const { getDb } = require('../db/database');
 const asyncHandler = require('../middleware/asyncHandler');
 
@@ -23,7 +24,7 @@ async function getDayPhases() {
 // GET /api/today — today's tasks grouped by phase
 router.get('/', asyncHandler(async (req, res) => {
   const db = await getDb();
-  const today = req.query.date || new Date().toISOString().slice(0, 10);
+  const today = req.query.date || clockToday();
   const phases = await getDayPhases();
 
   // Get today's tasks
@@ -86,7 +87,7 @@ router.get('/', asyncHandler(async (req, res) => {
 // GET /api/today/summary — end-of-day summary
 router.get('/summary', asyncHandler(async (req, res) => {
   const db = await getDb();
-  const today = req.query.date || new Date().toISOString().slice(0, 10);
+  const today = req.query.date || clockToday();
   const tomorrow = new Date(today + 'T12:00:00');
   tomorrow.setDate(tomorrow.getDate() + 1);
   const tomorrowStr = tomorrow.toISOString().slice(0, 10);

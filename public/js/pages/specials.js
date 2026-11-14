@@ -5,6 +5,7 @@ import { openModal, closeModal } from '../components/modal.js';
 import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { toLocalDateStr, addDays, parseLocalDate } from '../utils/dates.js';
 
 // Helper: get Monday of current week
 function getMonday(d) {
@@ -12,14 +13,12 @@ function getMonday(d) {
   const day = date.getDay();
   const diff = date.getDate() - day + (day === 0 ? -6 : 1);
   date.setDate(diff);
-  return date.toISOString().split('T')[0];
+  return toLocalDateStr(date);
 }
 
 // Helper: get Sunday of a week given its Monday
 function getSunday(mondayStr) {
-  const d = new Date(mondayStr);
-  d.setDate(d.getDate() + 6);
-  return d.toISOString().split('T')[0];
+  return addDays(mondayStr, 6);
 }
 
 // Helper: format date range nicely
@@ -34,7 +33,7 @@ function formatWeek(start, end) {
 function weekLabel(start) {
   const today = new Date();
   const thisMonday = getMonday(today);
-  const diffDays = Math.round((new Date(start) - new Date(thisMonday)) / (1000 * 60 * 60 * 24));
+  const diffDays = Math.round((parseLocalDate(start) - parseLocalDate(thisMonday)) / (1000 * 60 * 60 * 24));
   if (diffDays === 0) return 'This Week';
   if (diffDays === 7) return 'Next Week';
   if (diffDays === -7) return 'Last Week';
@@ -164,16 +163,12 @@ export async function renderSpecials(container) {
 
   // Week navigation
   container.querySelector('#prev-week').addEventListener('click', () => {
-    const d = new Date(viewMonday);
-    d.setDate(d.getDate() - 7);
-    viewMonday = d.toISOString().split('T')[0];
+    viewMonday = addDays(viewMonday, -7);
     loadSpecials();
   });
 
   container.querySelector('#next-week').addEventListener('click', () => {
-    const d = new Date(viewMonday);
-    d.setDate(d.getDate() + 7);
-    viewMonday = d.toISOString().split('T')[0];
+    viewMonday = addDays(viewMonday, 7);
     loadSpecials();
   });
 

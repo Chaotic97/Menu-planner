@@ -601,7 +601,7 @@ router.post('/:id/dishes', asyncHandler(async (req, res) => {
     req.broadcast('menu_updated', { id: parseInt(req.params.id) }, req.headers['x-client-id']);
     res.status(201).json({ success: true });
   } catch (err) {
-    if (err.message && err.message.includes('UNIQUE')) {
+    if (err.code === '23505') { // PostgreSQL unique_violation
       return res.status(409).json({ error: 'Dish already in this menu' });
     }
     throw err;

@@ -14,7 +14,7 @@ router.get('/', asyncHandler(async (req, res) => {
 
   let sql;
   if (include_usage) {
-    sql = `SELECT i.*, COUNT(di.dish_id) AS dish_count
+    sql = `SELECT i.*, COUNT(d.id) AS dish_count
            FROM ingredients i
            LEFT JOIN dish_ingredients di ON di.ingredient_id = i.id
            LEFT JOIN dishes d ON d.id = di.dish_id AND d.deleted_at IS NULL`;
@@ -24,7 +24,7 @@ router.get('/', asyncHandler(async (req, res) => {
 
   const params = [];
   if (search) {
-    sql += ' WHERE i.name LIKE ?';
+    sql += ' WHERE i.name ILIKE ?';
     params.push(`%${search}%`);
   }
 

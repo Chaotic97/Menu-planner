@@ -3,6 +3,7 @@ import { showToast } from '../components/toast.js';
 import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 const SHIFTS = [
   { value: 'all',   label: 'All Day',   color: '#546e7a' },
@@ -17,9 +18,6 @@ function shiftLabel(val) {
 }
 function shiftColor(val) {
   return SHIFTS.find(s => s.value === val)?.color || '#546e7a';
-}
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
 }
 function formatDisplayDate(dateStr) {
   const [y, m, d] = dateStr.split('-');

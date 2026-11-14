@@ -1,4 +1,5 @@
 import { getClientId } from './sync.js';
+import { todayStr } from './utils/dates.js';
 
 const BASE = '/api';
 
@@ -13,6 +14,11 @@ async function request(path, options = {}) {
   try {
     config.headers['X-Client-Id'] = getClientId();
   } catch {}
+
+  // Tell the server which calendar day it is in the kitchen, so "today" and
+  // "overdue" are judged in local time rather than the server's UTC clock.
+  config.headers['X-Client-Date'] = todayStr();
+  config.headers['X-Client-Time'] = new Date().toTimeString().slice(0, 5);
 
   if (config.body && typeof config.body === 'object' && !(config.body instanceof FormData)) {
     config.body = JSON.stringify(config.body);

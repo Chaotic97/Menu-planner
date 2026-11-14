@@ -5,10 +5,11 @@ import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { capitalize } from '../data/allergens.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 function isEventPast(eventDate) {
   if (!eventDate) return false;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   return eventDate < today;
 }
 

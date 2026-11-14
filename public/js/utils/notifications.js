@@ -13,6 +13,7 @@
  */
 
 import { getNotificationPreferences, getNotificationPending } from '../api.js';
+import { todayStr } from './dates.js';
 
 const STORAGE_PREFIX = 'nt_shown_';
 const CHECK_INTERVAL = 3 * 60 * 1000; // 3 minutes
@@ -78,18 +79,18 @@ function clearAllTimers() {
 }
 
 function wasShown(key) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   return localStorage.getItem(`${STORAGE_PREFIX}${key}_${today}`) === '1';
 }
 
 function markShown(key) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   localStorage.setItem(`${STORAGE_PREFIX}${key}_${today}`, '1');
 }
 
 /** Clean up stale shown-markers older than today */
 function cleanStaleMarkers() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   const keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);

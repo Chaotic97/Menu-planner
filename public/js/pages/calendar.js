@@ -3,10 +3,9 @@ import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { loadingHTML } from '../utils/loadingState.js';
+import { toLocalDateStr } from '../utils/dates.js';
 
-function toDateStr(d) {
-  return d.toISOString().slice(0, 10);
-}
+const toDateStr = toLocalDateStr;
 
 function monthName(year, month) {
   return new Date(year, month, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });

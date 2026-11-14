@@ -71,7 +71,20 @@ tests/helpers/               — setupTestApp.js, auth.js
 - `UNIQUE(dish_id, ingredient_id)` on `dish_ingredients` — duplicates throw.
 - Schema in `db/schema-pg.sql`. Migrations: keyed off `schema_version.version` in `db/database.js`.
 
+### Dates ("today" is kitchen-local, never UTC)
+- Calendar days are `YYYY-MM-DD` strings in the kitchen's local time. **Never** derive one from `new Date().toISOString()` or SQL `CURRENT_DATE` — that is the UTC day, which is already tomorrow during evening service.
+- Frontend: `todayStr()`, `toLocalDateStr()`, `addDays()`, `parseLocalDate()` from `public/js/utils/dates.js`.
+- Backend: `today()`, `nowHHMM()`, `addDays()` from `services/clock.js` (reads the `X-Client-Date` / `X-Client-Time` headers that `api.js` sends on every request).
+- Date columns (`due_date`, `event_date`, `service_notes.date`, `week_start`) are `TEXT` — compare them to string params, not SQL date values.
+
+### PostgreSQL gotchas (SQLite-era habits that break)
+- Inside `db.transaction()`, every query must go through `tx` — including service helpers (`updateDishAllergens(id, tx)`). The pool is a different connection and cannot see uncommitted rows.
+- Send `res.json` / `req.broadcast` **after** the transaction resolves, not inside it.
+- Use `ILIKE` for user-facing search (`LIKE` is case-sensitive). Detect duplicates with `err.code === '23505'`, not by message text.
+- Tables without an `id` column are listed in `TABLES_WITHOUT_ID` in `db/database.js` — add new ones there.
+
 ### WebSocket
+- The upgrade request must carry an authenticated session (checked in `server.js`).
 - Server: `req.broadcast('event_type', payload, req.headers['x-client-id'])` on every mutation.
 - Client: `window.addEventListener('sync:event_type', handler)` — clean up on `hashchange`.
 - Event types: `dish_created/updated/deleted`, `menu_created/updated/deleted`, `task_created/updated/deleted`, `tasks_generated`, `tasks_batch_updated`, `ingredient_created/updated`, `ingredients_stock_cleared`, `service_note_created/updated/deleted`, `special_created/updated/deleted`

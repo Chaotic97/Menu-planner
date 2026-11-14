@@ -101,7 +101,7 @@ export function renderLogin(container, mode = 'login', options = {}) {
             const opts = await getPasskeyLoginOptions();
             const authResp = await startAuthentication(opts);
             await verifyPasskeyLogin(authResp);
-            window.location.hash = '#/menus';
+            window.location.hash = '#/today';
             window.location.reload();
           } catch (err) {
             showError(err.message || 'Passkey login failed.');
@@ -173,14 +173,14 @@ export function renderLogin(container, mode = 'login', options = {}) {
         }
 
         await authSetup({ password, email });
-        window.location.hash = '#/menus';
+        window.location.hash = '#/today';
         window.location.reload();
 
       } else if (mode === 'login') {
         const password = document.getElementById('login-password').value;
 
         await authLogin({ password });
-        window.location.hash = '#/menus';
+        window.location.hash = '#/today';
         window.location.reload();
 
       } else if (mode === 'forgot') {
