@@ -1,6 +1,6 @@
 const express = require('express');
 const { getDb } = require('../db/database');
-const { generateShoppingList } = require('../services/shoppingListGenerator');
+const { generateShoppingList, scaleShoppingList } = require('../services/shoppingListGenerator');
 const { generatePrepTasks } = require('../services/prepTaskGenerator');
 const { generateAndPersistTasks, getTasks } = require('../services/taskGenerator');
 const asyncHandler = require('../middleware/asyncHandler');
@@ -52,24 +52,7 @@ router.get('/menu/:id/scaled-shopping-list', asyncHandler(async (req, res) => {
   }
   const scaleFactor = covers / baseCovers;
 
-  // Scale all quantities and costs
-  for (const group of result.groups) {
-    for (const item of group.items) {
-      item.total_quantity = Math.round(item.total_quantity * scaleFactor * 100) / 100;
-      if (item.estimated_cost !== null) {
-        item.estimated_cost = Math.round(item.estimated_cost * scaleFactor * 100) / 100;
-      }
-      // Re-normalize units after scaling
-      if (item.unit === 'g' && item.total_quantity >= 1000) {
-        item.total_quantity = Math.round(item.total_quantity / 1000 * 100) / 100;
-        item.unit = 'kg';
-      } else if (item.unit === 'ml' && item.total_quantity >= 1000) {
-        item.total_quantity = Math.round(item.total_quantity / 1000 * 100) / 100;
-        item.unit = 'l';
-      }
-    }
-  }
-  result.total_estimated_cost = Math.round(result.total_estimated_cost * scaleFactor * 100) / 100;
+  scaleShoppingList(result, scaleFactor);
   result.covers = covers;
   result.base_covers = baseCovers;
   result.base_covers_source = baseCoversSource;

@@ -42,6 +42,6 @@ globs: ["server.js", "db/**", "middleware/**", "routes/**", "services/**"]
 ## Key gotchas
 - **Session save before response**: Login route calls `req.session.save(cb)` before `res.json()`. Do not remove.
 - **No disk writes needed**: PostgreSQL handles persistence. The `cancelPendingSave()` method is a no-op.
-- **UNIQUE(dish_id, ingredient_id)** on `dish_ingredients` — adding same ingredient twice throws.
+- **Repeated ingredients are allowed**: a dish can list the same ingredient twice (different sections, units or prep notes). Do not merge or drop rows in `saveIngredients`.
 - **Ingredient rows contain section headers**: `GET /api/dishes/:id` returns merged array with `row_type: 'ingredient'` and `row_type: 'section'`. Filter to `row_type === 'ingredient'` before cost calculations.
 - **Photo paths**: Store relative URL `/uploads/dish-TIMESTAMP.ext`, not filesystem paths.

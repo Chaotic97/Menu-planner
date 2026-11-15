@@ -30,3 +30,17 @@ export function addDays(dateStr, days) {
   d.setDate(d.getDate() + days);
   return toLocalDateStr(d);
 }
+
+/**
+ * Parse a server timestamp (created_at, updated_at…) into a Date.
+ * PostgreSQL sends ISO strings ('2026-11-15T10:00:00.000Z'); rows written in
+ * the SQLite era look like '2026-11-15 10:00:00' and are UTC. Returns null for
+ * anything unreadable rather than an Invalid Date.
+ */
+export function parseServerTime(value) {
+  if (!value) return null;
+  let str = String(value).trim().replace(' ', 'T');
+  if (!/(Z|[+-]d{2}:?d{2})$/i.test(str)) str += 'Z';
+  const d = new Date(str);
+  return Number.isNaN(d.getTime()) ? null : d;
+}

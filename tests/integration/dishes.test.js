@@ -520,6 +520,44 @@ describe('Batch yield', () => {
 
 // ─── AUTH REQUIRED ────────────────────────────────────────────────────────────
 
+describe('Repeated ingredients', () => {
+  test('keeps every row when a dish lists the same ingredient more than once', async () => {
+    const created = await agent.post('/api/dishes').send(createDish({
+      name: 'Repeat Ingredient Dish',
+      ingredients: [
+        { section_header: 'Sauce' },
+        { name: 'Repeat Butter', quantity: 200, unit: 'g', prep_note: 'cubed' },
+        { name: 'Repeat Stock', quantity: 300, unit: 'ml' },
+        { section_header: 'To finish' },
+        { name: 'Repeat Butter', quantity: 2, unit: 'tbsp', prep_note: 'cold' },
+        { name: 'Repeat Butter', quantity: 50, unit: 'g', prep_note: 'for the pan' },
+      ],
+    })).expect(201);
+
+    const res = await agent.get(`/api/dishes/${created.body.id}`).expect(200);
+    const rows = res.body.ingredients;
+    const butter = rows.filter(r => r.row_type === 'ingredient' && r.ingredient_name === 'Repeat Butter');
+    expect(butter.map(b => [b.quantity, b.unit, b.prep_note])).toEqual([
+      [200, 'g', 'cubed'],
+      [2, 'tbsp', 'cold'],
+      [50, 'g', 'for the pan'],
+    ]);
+    // Order, including the section each repeat sits under, is preserved.
+    expect(rows.map(r => (r.row_type === 'section' ? `# ${r.label}` : r.ingredient_name))).toEqual([
+      '# Sauce', 'Repeat Butter', 'Repeat Stock', '# To finish', 'Repeat Butter', 'Repeat Butter',
+    ]);
+
+    // Saving again (the form sends the same rows back) must not merge or drop them.
+    await agent.put(`/api/dishes/${created.body.id}`).send({
+      ingredients: rows.map(r => (r.row_type === 'section'
+        ? { section_header: r.label }
+        : { name: r.ingredient_name, quantity: r.quantity, unit: r.unit, prep_note: r.prep_note })),
+    }).expect(200);
+    const again = await agent.get(`/api/dishes/${created.body.id}`).expect(200);
+    expect(again.body.ingredients.filter(r => r.ingredient_name === 'Repeat Butter')).toHaveLength(3);
+  });
+});
+
 describe('Authentication required', () => {
   test('unauthenticated request returns 401', async () => {
     await request(app).get('/api/dishes').expect(401);

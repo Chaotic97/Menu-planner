@@ -655,23 +655,10 @@ async function saveIngredients(db, dishId, ingredients) {
     }
   }
 
-  // Deduplicate real ingredients by name (case-insensitive).
-  // Same name + same unit → sum quantities; different unit → keep first occurrence.
-  const seen = new Map();
+  // Every row is kept as entered. A recipe can list the same ingredient more
+  // than once (butter in the sauce, butter to finish), each with its own
+  // quantity, unit, prep note and place in the list.
   for (const ing of realItems) {
-    const key = ing.name.trim().toLowerCase();
-    if (seen.has(key)) {
-      const existing = seen.get(key);
-      if (existing.unit === (ing.unit || 'each')) {
-        existing.quantity = Math.round(((existing.quantity || 0) + (ing.quantity || 0)) * 1000) / 1000;
-      }
-      // Different unit: keep first occurrence (preserves its sort_order)
-    } else {
-      seen.set(key, { ...ing });
-    }
-  }
-
-  for (const ing of seen.values()) {
     await db.prepare('INSERT INTO ingredients (name) VALUES (?) ON CONFLICT DO NOTHING').run(ing.name);
     const row = await db.prepare('SELECT id FROM ingredients WHERE name = ?').get(ing.name);
     if (row) {

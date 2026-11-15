@@ -70,8 +70,9 @@ export function createActionMenu(items, opts = {}) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'action-menu-item' + (item.danger ? ' action-menu-item--danger' : '');
-      btn.innerHTML = (item.icon ? `<span class="action-menu-icon">${escapeHtml(item.icon)}</span>` : '') +
-        `<span>${escapeHtml(item.label)}</span>`;
+      // Menus are plain text. `item.icon` is accepted for compatibility but not
+      // drawn: the callers pass emoji, which render differently on every device.
+      btn.innerHTML = `<span>${escapeHtml(item.label)}</span>`;
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         closeOpenMenu();

@@ -739,6 +739,10 @@ textarea.input { resize: vertical; min-height: 80px; }
   grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
+/* Three short fields (category / price / yield) sit on one line. */
+@media (min-width: 481px) {
+  .form-row:has(> :nth-child(3)) { grid-template-columns: 2fr 1fr 1fr; }
+}
 
 .form-grid {
   display: grid;
@@ -2559,22 +2563,48 @@ textarea.input { resize: vertical; min-height: 80px; }
 .drag-handle:hover { opacity: 1; }
 .drag-handle:active { cursor: grabbing; }
 
-/* Ingredient + section-header drag states */
+/* Dish form drag states (ingredients, components, directions) */
 .ingredient-row.dragging,
-.section-header-row.dragging {
+.section-header-row.dragging,
+.component-row.dragging,
+.dir-step-row.dragging,
+.dir-section-row.dragging,
+.svc-dir-step-row.dragging,
+.svc-dir-section-row.dragging {
   opacity: 0.35;
-  outline: 2px dashed var(--primary);
+  outline: 1px dashed var(--ink);
   border-radius: var(--radius-sm);
 }
 
-/* Drop position indicators */
+/* Drop position: a rule drawn outside the row, so nothing shifts */
 .ingredient-row.drop-above,
-.section-header-row.drop-above {
-  border-top: 2px solid var(--primary);
+.section-header-row.drop-above,
+.component-row.drop-above,
+.dir-step-row.drop-above,
+.dir-section-row.drop-above,
+.svc-dir-step-row.drop-above,
+.svc-dir-section-row.drop-above {
+  box-shadow: 0 -2px 0 var(--ink);
 }
 .ingredient-row.drop-below,
-.section-header-row.drop-below {
-  border-bottom: 2px solid var(--primary);
+.section-header-row.drop-below,
+.component-row.drop-below,
+.dir-step-row.drop-below,
+.dir-section-row.drop-below,
+.svc-dir-step-row.drop-below,
+.svc-dir-section-row.drop-below {
+  box-shadow: 0 2px 0 var(--ink);
+}
+
+/* Dish form: note shown above a recipe that was just imported */
+.df-import-note {
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--ink);
+  border-radius: var(--radius-sm);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
 }
 
 /* Menu builder dish row drag states */
@@ -4670,19 +4700,22 @@ textarea.input { resize: vertical; min-height: 80px; }
   padding: 6px 8px;
   min-width: 34px;
   min-height: 34px;
-  border-color: var(--primary);
-  color: var(--primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
 }
 
 .ing-convert-btn:hover:not(:disabled) {
-  background: rgba(var(--primary-rgb),0.08);
+  color: var(--text);
+  background: var(--surface-sunken);
 }
 
 .ing-converter {
   width: 100%;
   padding: 8px 12px;
-  background: rgba(var(--primary-rgb),0.06);
-  border-left: 3px solid var(--primary);
+  background: var(--surface-sunken);
+  border-left: 3px solid var(--ink);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   margin-top: 2px;
 }
@@ -8809,14 +8842,17 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
   }
   #app-content { max-width: none; padding: 0; }
 
-  /* Print-sheet overlay: ensure it spans the full page with no clipping */
+  /* Print-sheet overlay (styled by utils/printSheet.js). Belt and braces:
+     it must be in normal flow, unclipped, and the only thing on the page. */
   #ps-print-overlay {
     position: static !important;
     overflow: visible !important;
     width: 100% !important;
+    max-width: none !important;
     padding: 0 !important;
     margin: 0 !important;
   }
+  html.ps-open body > *:not(#ps-print-overlay) { display: none !important; }
 
   .tab-content { display: block !important; }
   .tab-content + .tab-content { page-break-before: always; }

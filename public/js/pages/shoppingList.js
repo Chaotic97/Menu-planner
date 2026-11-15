@@ -3,7 +3,7 @@ import { escapeHtml } from '../utils/escapeHtml.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { createActionMenu } from '../components/actionMenu.js';
-import { printSheet } from '../utils/printSheet.js';
+import { printSheet, sheetHead, shoppingTable, shoppingQty } from '../utils/printSheet.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
 
 export async function renderShoppingList(container, menuId) {
@@ -91,7 +91,7 @@ export async function renderShoppingList(container, menuId) {
       <div class="sl-item" data-ingredient-id="${item.ingredient_id}">
         <div class="sl-item-body">
           <span class="sl-item-name">${escapeHtml(item.ingredient)}</span>
-          <span class="sl-item-qty">${item.total_quantity} ${escapeHtml(item.unit)}</span>
+          <span class="sl-item-qty">${escapeHtml(shoppingQty(item))}</span>
           ${item.estimated_cost !== null ? `<span class="sl-item-cost">$${item.estimated_cost.toFixed(2)}</span>` : ''}
         </div>
         <div class="sl-item-detail">${escapeHtml(item.used_in.join(', '))}</div>
@@ -134,16 +134,15 @@ export async function renderShoppingList(container, menuId) {
         ${allItems.length ? `
           <table class="po-table">
             <thead>
-              <tr><th>Ingredient</th><th>Qty</th><th>Unit</th><th>Est. Cost</th><th>Used In</th></tr>
+              <tr><th>Ingredient</th><th colspan="2">Qty</th><th>Est. Cost</th><th>Used In</th></tr>
             </thead>
             <tbody>
               ${allItems.map(g => `
-                <tr class="po-category-row"><td colspan="5">${g.category.charAt(0).toUpperCase() + g.category.slice(1)}</td></tr>
+                <tr class="po-category-row"><td colspan="5">${escapeHtml(g.category.charAt(0).toUpperCase() + g.category.slice(1))}</td></tr>
                 ${g.items.map(item => `
                   <tr>
                     <td>${escapeHtml(item.ingredient)}</td>
-                    <td>${item.total_quantity}</td>
-                    <td>${escapeHtml(item.unit)}</td>
+                    <td colspan="2">${escapeHtml(shoppingQty(item))}</td>
                     <td>${item.estimated_cost !== null ? '$' + item.estimated_cost.toFixed(2) : '—'}</td>
                     <td class="po-used-in">${escapeHtml(item.used_in.join(', '))}</td>
                   </tr>
@@ -173,27 +172,34 @@ export async function renderShoppingList(container, menuId) {
     const overlay = openModal('Purchase Order', html);
 
     overlay.querySelector('#po-print-btn')?.addEventListener('click', () => {
-      const printHtml = `
-        <html><head><title>Purchase Order - ${escapeHtml(shoppingData.menu_name)}</title>
-        <style>
-          body { font-family: -apple-system, sans-serif; padding: 24px; color: #1a1a1a; }
-          .po-label { font-weight: 800; font-size: 1.3rem; text-transform: uppercase; letter-spacing: 0.05em; }
-          .po-date { font-size: 0.9rem; color: #555; }
-          .po-header-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
-          table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.88rem; }
-          th { text-align: left; padding: 6px 8px; background: #f0f0ec; border-bottom: 2px solid #ccc; }
-          td { padding: 5px 8px; border-bottom: 1px solid #eee; }
-          .po-category-row td { font-weight: 700; background: #fafaf5; text-transform: capitalize; }
-          .po-total-row td { border-top: 2px solid #333; }
-          .po-used-in { font-size: 0.78rem; color: #777; }
-          .po-footer { margin-top: 32px; }
-          .po-footer-line { margin-bottom: 20px; font-size: 0.9rem; }
-        </style></head><body>
-        ${overlay.querySelector('.po-modal-content').innerHTML.replace(/<div class="td-form-actions".*?<\/div>/s, '')}
-        </body></html>
-      `;
       closeModal(overlay);
-      printSheet(printHtml);
+      printSheet({
+        title: `Purchase Order - ${shoppingData.menu_name}`,
+        body: sheetHead({ kind: 'Purchase Order', title: shoppingData.menu_name, meta: coversMeta() })
+          + shoppingTable(allItems, { usedIn: true, total: totalCost })
+          + `<div class="ps-sign">
+              <div class="ps-sign-line">Ordered by<span></span></div>
+              <div class="ps-sign-line">Approved by<span></span></div>
+              <div class="ps-sign-line">Delivery date<span></span></div>
+            </div>`,
+      });
+    });
+  }
+
+  function coversMeta() {
+    if (shoppingData.covers) {
+      return [`<span class="ps-strong">${shoppingData.covers} covers</span>`, `${shoppingData.scale_factor}&times; scale`];
+    }
+    return shoppingData.expected_covers ? [`${shoppingData.expected_covers} covers`] : [];
+  }
+
+  // Tick-box list for walking the store room or the market.
+  function printShoppingList() {
+    if (!shoppingData) return;
+    printSheet({
+      title: `Shopping List - ${shoppingData.menu_name}`,
+      body: sheetHead({ kind: 'Shopping List', title: shoppingData.menu_name, meta: coversMeta() })
+        + shoppingTable(shoppingData.groups, { checks: true, usedIn: true, total: shoppingData.total_estimated_cost }),
     });
   }
 
@@ -284,7 +290,8 @@ export async function renderShoppingList(container, menuId) {
     const slOverflowSlot = container.querySelector('#sl-overflow-menu');
     if (slOverflowSlot) {
       const overflowItems = [
-        { label: 'Purchase Order', icon: '📋', onClick: () => openPurchaseOrder() },
+        { label: 'Print List', onClick: () => printShoppingList() },
+        { label: 'Purchase Order', onClick: () => openPurchaseOrder() },
       ];
       const menuTrigger = createActionMenu(overflowItems);
       slOverflowSlot.appendChild(menuTrigger);

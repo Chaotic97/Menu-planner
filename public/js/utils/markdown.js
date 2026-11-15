@@ -49,7 +49,7 @@ export function renderMarkdown(text) {
     if (headerMatch) {
       if (inList) { processed.push(`</${listType}>`); inList = false; listType = null; }
       const level = Math.min(headerMatch[1].length + 2, 6); // h3-h6
-      processed.push(`<h${level} class="chat-heading">${headerMatch[2]}</h${level}>`);
+      processed.push(`<h${level} class="chat-heading">${applyInline(headerMatch[2])}</h${level}>`);
       continue;
     }
 

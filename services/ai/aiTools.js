@@ -2822,7 +2822,7 @@ const handlers = {
 
     await db.prepare(
       'INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(dishId, ingredient.id, input.quantity || null, input.unit || null, input.prep_note || null, maxSort + 1);
+    ).run(dishId, ingredient.id, Number(input.quantity) || 0, input.unit || 'each', input.prep_note || '', maxSort + 1);
 
     // Re-run allergen detection
     const { updateDishAllergens } = require('../allergenDetector');

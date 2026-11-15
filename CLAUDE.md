@@ -68,8 +68,8 @@ tests/helpers/               — setupTestApp.js, auth.js
 - Use `db.transaction(async (tx) => { ... })` for multi-statement transactions.
 - SQL uses `$1, $2, ...` placeholders (auto-converted from `?` by `convertPlaceholders()`).
 - All `dishes` and `menus` queries must include `WHERE deleted_at IS NULL`.
-- `UNIQUE(dish_id, ingredient_id)` on `dish_ingredients` — duplicates throw.
-- Schema in `db/schema-pg.sql`. Migrations: keyed off `schema_version.version` in `db/database.js`.
+- A dish may list the same ingredient more than once (`dish_ingredients` has no unique constraint since schema v2) — never dedupe rows on save.
+- Schema in `db/schema-pg.sql` (always the latest version). To change an existing database, add an entry to `MIGRATIONS` in `db/database.js` **and** bump the version inserted by `schema-pg.sql`.
 
 ### Dates ("today" is kitchen-local, never UTC)
 - Calendar days are `YYYY-MM-DD` strings in the kitchen's local time. **Never** derive one from `new Date().toISOString()` or SQL `CURRENT_DATE` — that is the UTC day, which is already tomorrow during evening service.

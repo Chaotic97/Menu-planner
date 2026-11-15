@@ -3,20 +3,11 @@ import { renderAllergenBadges } from '../components/allergenBadges.js';
 import { showToast } from '../components/toast.js';
 import { openLightbox } from '../components/lightbox.js';
 import { createActionMenu } from '../components/actionMenu.js';
-import { printSheet } from '../utils/printSheet.js';
+import { printSheet, sheetHead, sheetSection, sheetChips, sheetSteps, sheetSubstitutions } from '../utils/printSheet.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { CATEGORIES } from '../data/categories.js';
 import { loadingHTML } from '../utils/loadingState.js';
-import { convertWithDensity, allCompatibleUnits } from '../utils/unitConversion.js';
-
-/** Auto-normalize units (g→kg at ≥1000, kg→g at <0.1, same for ml↔L) */
-function autoNormalize(qty, unit) {
-  if (unit === 'g' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'kg' };
-  if (unit === 'kg' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'g' };
-  if (unit === 'ml' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'L' };
-  if (unit === 'L' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'ml' };
-  return { qty: Math.round(qty * 100) / 100, unit };
-}
+import { convertWithDensity, allCompatibleUnits, autoNormalize } from '../utils/unitConversion.js';
 
 export async function renderDishView(container, dishId) {
   container.innerHTML = loadingHTML('Loading...');
@@ -378,129 +369,70 @@ export async function renderDishView(container, dishId) {
 function printDishSheet(dish, { type = 'kitchen', multiplier = 1, targetPortions = null } = {}) {
   const isFoh = type === 'foh';
   const allergens = dish.allergens || [];
-  const sections = dish.ingredients || [];
+  const rows = dish.ingredients || [];
   const subs = dish.substitutions || [];
   const components = isFoh ? [] : (dish.components || []);
   const directions = dish.directions || [];
+  const serviceDirections = isFoh ? [] : (dish.service_directions || []);
   const categoryLabel = CATEGORIES.find(c => c.value === dish.category)?.label || dish.category || '';
   const sheetLabel = isFoh ? 'FoH Sheet' : 'Kitchen Sheet';
   const isScaled = multiplier !== 1 && targetPortions;
+  const basePortions = targetPortions || dish.batch_yield || 1;
+  const portions = isScaled || basePortions > 1 ? basePortions : null;
 
-  let html = `
-    <html><head><title>${sheetLabel} - ${escapeHtml(dish.name)}</title>
-    <style>
-      body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; color: #1a1a1a; }
-      h1 { font-size: 1.5rem; margin: 0 0 4px; }
-      .meta { font-size: 0.85rem; color: #555; margin-bottom: 16px; padding-bottom: 10px; border-bottom: 3px solid #1a1a1a; }
-      .meta span { margin-right: 12px; }
-      .allergens { margin-bottom: 12px; }
-      .allergen-tag { display: inline-block; padding: 2px 8px; font-size: 0.72rem; font-weight: 700; background: #ffcdd2; color: #b71c1c; border-radius: 10px; margin-right: 3px; margin-bottom: 3px; }
-      .section-title { font-size: 0.95rem; font-weight: 700; margin: 16px 0 8px; padding-bottom: 4px; border-bottom: 2px solid #ddd; }
-      table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 0.88rem; }
-      th { text-align: left; padding: 4px 8px; background: #f0f0ec; border-bottom: 2px solid #ccc; font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
-      td { padding: 4px 8px; border-bottom: 1px solid #eee; }
-      .components { margin-bottom: 16px; }
-      .components ul { padding-left: 0; list-style: none; margin: 0; }
-      .components li { padding: 3px 0; font-size: 0.9rem; font-weight: 600; border-bottom: 1px solid #f0f0f0; }
-      .dir-step { display: flex; gap: 8px; margin-bottom: 6px; font-size: 0.88rem; }
-      .dir-num { font-weight: 700; color: #888; min-width: 20px; }
-      .dir-section { font-weight: 700; font-size: 0.9rem; margin: 12px 0 4px; padding-bottom: 2px; border-bottom: 1px solid #ddd; }
-      .notes { font-size: 0.85rem; color: #333; padding: 6px 10px; background: #f5f5f0; border-left: 3px solid #999; margin-bottom: 12px; white-space: pre-line; }
-      .notes-label { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #888; margin-bottom: 2px; }
-      .subs { font-size: 0.82rem; padding: 5px 10px; background: #fff3e0; border-left: 3px solid #e65100; margin-bottom: 12px; }
-      .subs strong { color: #e65100; }
-      .cost-row { display: flex; justify-content: space-between; font-size: 0.85rem; padding: 2px 0; }
-      @media print { body { padding: 0; } }
-    </style></head><body>
-    <h1>${escapeHtml(dish.name)}</h1>
-    ${isScaled ? `<div style="font-size:0.85rem;color:#d84315;font-weight:700;margin-bottom:4px;">Scaled to ${targetPortions} portions (${multiplier.toFixed(2)}x)</div>` : ''}
-    <div class="meta">
-      <span>${escapeHtml(categoryLabel)}</span>
-      ${dish.suggested_price ? `<span><strong>$${Number(dish.suggested_price).toFixed(2)}</strong></span>` : ''}
-      ${targetPortions ? `<span>Makes ${targetPortions} portions</span>` : (dish.batch_yield && dish.batch_yield > 1 ? `<span>Makes ${dish.batch_yield} portions</span>` : '')}
-      <span style="float:right;color:#888;">Printed: ${new Date().toLocaleDateString()}</span>
-    </div>
-  `;
+  const meta = [
+    categoryLabel ? escapeHtml(categoryLabel) : '',
+    dish.suggested_price ? `$${Number(dish.suggested_price).toFixed(2)}` : '',
+    portions ? `Makes ${escapeHtml(String(portions))} portion${Number(portions) === 1 ? '' : 's'}` : '',
+    isScaled ? `<span class="ps-strong">Scaled ${Number(multiplier.toFixed(2))}&times;</span>` : '',
+  ];
 
-  // Allergens
+  let body = sheetHead({ kind: sheetLabel, title: dish.name, meta });
+
   if (allergens.length) {
-    html += `<div class="allergens">${allergens.map(a => `<span class="allergen-tag">${escapeHtml(a)}</span>`).join('')}</div>`;
+    body += `<span class="ps-label">Contains</span>${sheetChips(allergens)}`;
   }
-
-  // Description
   if (dish.description) {
-    html += `<p style="font-size:0.9rem;margin:0 0 12px;">${escapeHtml(dish.description)}</p>`;
+    body += `<div class="ps-text">${escapeHtml(dish.description)}</div>`;
   }
 
-  // Ingredients table (with section headers inline)
-  if (sections.length) {
-    html += `<div class="section-title">Ingredients</div>`;
-    html += `<table><thead><tr><th>Ingredient</th><th>Qty</th><th>Unit</th><th>Prep Note</th></tr></thead><tbody>`;
-    for (const row of sections) {
+  if (rows.length) {
+    body += sheetSection('Ingredients');
+    body += '<table class="ps-table"><thead><tr><th>Ingredient</th><th class="ps-num">Qty</th><th>Prep</th></tr></thead><tbody>';
+    for (const row of rows) {
       if (row.row_type === 'section') {
-        html += `<tr><td colspan="4" style="font-weight:700;padding-top:10px;border-bottom:1px solid #ccc;">${escapeHtml(row.label)}</td></tr>`;
-      } else {
-        const printQty = row.quantity ? autoNormalize(row.quantity * multiplier, row.unit) : null;
-        html += `<tr><td>${escapeHtml(row.ingredient_name)}</td><td>${printQty ? printQty.qty : ''}</td><td>${printQty ? escapeHtml(printQty.unit) : escapeHtml(row.unit || '')}</td><td>${escapeHtml(row.prep_note || '')}</td></tr>`;
+        body += `<tr class="ps-group"><td colspan="3">${escapeHtml(row.label)}</td></tr>`;
+        continue;
       }
+      const qty = row.quantity ? autoNormalize(row.quantity * multiplier, row.unit) : null;
+      const qtyText = qty ? `${qty.qty} ${qty.unit || ''}` : (row.unit || '');
+      body += `<tr><td>${escapeHtml(row.ingredient_name)}</td><td class="ps-num">${escapeHtml(String(qtyText).trim())}</td><td>${escapeHtml(row.prep_note || '')}</td></tr>`;
     }
-    html += `</tbody></table>`;
+    body += '</tbody></table>';
   }
 
-  // Service components
   if (components.length) {
-    html += `<div class="section-title">Service Components</div>`;
-    html += `<div class="components"><ul>${components.map(c => `<li>${escapeHtml(c.name)}</li>`).join('')}</ul></div>`;
+    body += sheetSection('Service Components');
+    body += `<ul class="ps-list">${components.map(c => `<li>${escapeHtml(c.name)}</li>`).join('')}</ul>`;
   }
 
-  // Prep Directions
   if (directions.length) {
-    html += `<div class="section-title">Prep Directions</div>`;
-    let stepNum = 0;
-    for (const d of directions) {
-      if (d.type === 'section') {
-        html += `<div class="dir-section">${escapeHtml(d.text)}</div>`;
-      } else {
-        stepNum++;
-        html += `<div class="dir-step"><span class="dir-num">${stepNum}.</span><span>${escapeHtml(d.text)}</span></div>`;
-      }
-    }
+    body += sheetSection('Prep Directions') + sheetSteps(directions);
   } else if (dish.chefs_notes) {
-    html += `<div class="section-title">Chef's Notes</div>`;
-    html += `<div class="notes">${escapeHtml(dish.chefs_notes)}</div>`;
+    body += sheetSection("Chef's Notes") + `<div class="ps-note">${escapeHtml(dish.chefs_notes)}</div>`;
   }
 
-  // Service Directions (kitchen sheet only)
-  const serviceDirections = !isFoh ? (dish.service_directions || []) : [];
   if (serviceDirections.length) {
-    html += `<div class="section-title">Service Directions</div>`;
-    let stepNum = 0;
-    for (const d of serviceDirections) {
-      if (d.type === 'section') {
-        html += `<div class="dir-section">${escapeHtml(d.text)}</div>`;
-      } else {
-        stepNum++;
-        html += `<div class="dir-step"><span class="dir-num">${stepNum}.</span><span>${escapeHtml(d.text)}</span></div>`;
-      }
-    }
+    body += sheetSection('Service Directions') + sheetSteps(serviceDirections);
   }
 
-  // Substitutions
   if (subs.length) {
-    html += `<div class="section-title">Allergen Substitutions</div>`;
-    html += `<div class="subs">`;
-    html += subs.map(s =>
-      `${escapeHtml(s.allergen)}: ${escapeHtml(s.original_ingredient)} &rarr; ${escapeHtml(s.substitute_ingredient)}${s.notes ? ' (' + escapeHtml(s.notes) + ')' : ''}`
-    ).join('<br>');
-    html += `</div>`;
+    body += sheetSection('Allergen Substitutions') + sheetSubstitutions(subs);
   }
 
-  // Service notes
   if (dish.service_notes) {
-    html += `<div class="section-title">Service Notes</div>`;
-    html += `<div class="notes">${escapeHtml(dish.service_notes)}</div>`;
+    body += sheetSection('Service Notes') + `<div class="ps-note">${escapeHtml(dish.service_notes)}</div>`;
   }
 
-  html += `</body></html>`;
-  printSheet(html);
+  printSheet({ title: `${sheetLabel} - ${dish.name}`, body });
 }

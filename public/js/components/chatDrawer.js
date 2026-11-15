@@ -11,6 +11,7 @@ import { escapeHtml } from '../utils/escapeHtml.js';
 import { renderMarkdown } from '../utils/markdown.js';
 import { showToast } from './toast.js';
 import { createMicButton } from '../utils/speechToText.js';
+import { parseServerTime } from '../utils/dates.js';
 
 let drawerEl = null;
 let fabEl = null;
@@ -1030,8 +1031,8 @@ function restoreMessages() {
 }
 
 function formatDate(dateStr) {
-  if (!dateStr) return '';
-  const d = new Date(dateStr.replace(' ', 'T') + 'Z');
+  const d = parseServerTime(dateStr);
+  if (!d) return '';
   const now = new Date();
   const diffMs = now - d;
   const diffMins = Math.floor(diffMs / 60000);

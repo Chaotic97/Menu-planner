@@ -265,6 +265,25 @@ describe('Scaled shopping list', () => {
     expect(res.body.scale_factor).toBe(2);
   });
 
+  test('scales the per-dish breakdown and quantities held in other units', async () => {
+    const menu = await agent.post('/api/menus').send({ name: 'Scale Detail Menu', expected_covers: 10 }).expect(201);
+    const dish1 = await createDishWithIngredients('Scale Detail Dish 1', [
+      { name: 'Thyme SL', quantity: 600, unit: 'g' },
+    ]);
+    const dish2 = await createDishWithIngredients('Scale Detail Dish 2', [
+      { name: 'Thyme SL', quantity: 2, unit: 'bunch' },
+    ]);
+    await agent.post(`/api/menus/${menu.body.id}/dishes`).send({ dish_id: dish1, servings: 1 });
+    await agent.post(`/api/menus/${menu.body.id}/dishes`).send({ dish_id: dish2, servings: 1 });
+
+    const res = await agent.get(`/api/todos/menu/${menu.body.id}/scaled-shopping-list?covers=20`).expect(200);
+    const thyme = res.body.groups.flatMap(g => g.items).find(i => i.ingredient === 'Thyme SL');
+    expect(thyme.total_quantity).toBe(1.2);
+    expect(thyme.unit).toBe('kg');
+    expect(thyme.mixed_units).toEqual([expect.objectContaining({ quantity: 4, unit: 'bunch' })]);
+    expect(thyme.used_in).toEqual(['Scale Detail Dish 1 (1200 g)', 'Scale Detail Dish 2 (4 bunch)']);
+  });
+
   test('rejects invalid covers parameter', async () => {
     const menu = await agent.post('/api/menus').send({ name: 'Bad Scale' }).expect(201);
     await agent.get(`/api/todos/menu/${menu.body.id}/scaled-shopping-list?covers=0`).expect(400);
