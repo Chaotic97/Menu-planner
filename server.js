@@ -213,6 +213,14 @@ async function start() {
   app.use('/api/chefsheet', require('./routes/chefsheet'));
   app.use('/api/calendar', require('./routes/calendar'));
 
+  // Claude connector: OAuth sign-in + MCP endpoint (both check their own auth)
+  app.use(require('./routes/oauth'));
+  app.use(require('./routes/mcp'));
+  const { purgeExpiredTokens } = require('./services/mcp/oauthStore');
+  const purgeTokens = () => purgeExpiredTokens().catch(err => console.error('Token purge failed:', err.message));
+  purgeTokens();
+  setInterval(purgeTokens, 24 * 60 * 60 * 1000).unref();
+
   // Global error handler — catches unhandled errors from async routes
   app.use((err, req, res, _next) => {
     if (res.headersSent) return;

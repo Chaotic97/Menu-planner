@@ -1,4 +1,4 @@
-const CACHE_VERSION = 12;
+const CACHE_VERSION = 13;
 const CACHE_NAME = 'platestack-v' + CACHE_VERSION;
 const API_CACHE_NAME = 'platestack-api-v1';
 const STT_CACHE_NAME = 'platestack-stt-v1';
@@ -139,6 +139,9 @@ self.addEventListener('fetch', (event) => {
 
   // Skip non-GET and cross-origin
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+
+  // Claude connector sign-in pages and metadata: always straight from the server
+  if (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/.well-known/') || url.pathname === '/mcp') return;
 
   // API GET requests: network-first with offline fallback
   if (url.pathname.startsWith('/api/')) {

@@ -61,4 +61,39 @@ function addDays(dateStr, days) {
   return d.toISOString().slice(0, 10);
 }
 
-module.exports = { clientDateMiddleware, today, nowHHMM, addDays, sanitizeClientDate };
+/** True if `tz` is an IANA timezone name this runtime knows (e.g. 'America/New_York'). */
+function isValidTimeZone(tz) {
+  if (typeof tz !== 'string' || !tz || tz.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Current { date: 'YYYY-MM-DD', time: 'HH:MM' } in an IANA timezone, or
+ * { date: null, time: null } when the zone is unknown (callers fall back to UTC).
+ * Used where no browser is in the loop to send X-Client-Date (the Claude connector).
+ */
+function clockInTimeZone(tz, now = new Date()) {
+  if (!isValidTimeZone(tz)) return { date: null, time: null };
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(now).map(p => [p.type, p.value])
+  );
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+}
+
+/** Run `fn` with today()/nowHHMM() answering from the given clock. */
+function runWithClock(clock, fn) {
+  return storage.run({ date: clock.date || null, time: clock.time || null }, fn);
+}
+
+module.exports = {
+  clientDateMiddleware, today, nowHHMM, addDays, sanitizeClientDate,
+  isValidTimeZone, clockInTimeZone, runWithClock,
+};
