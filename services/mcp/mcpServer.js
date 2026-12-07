@@ -29,7 +29,10 @@ Working with it:
 - Changes that return an undo_id can be reversed with undo_change for 24 hours. Deleted dishes and menus can be brought back for 7 days (list_deleted, restore_deleted).
 - Ingredient names are matched exactly (ignoring case). When a tool lists similar ingredients instead of acting, pick one by ingredient_id or ask; don't create near-duplicates.
 - Enter a whole recipe with one create_dish call; rewrite one with set_dish_ingredients and cleanup_recipe. Update prices from an invoice with one update_ingredient_costs call.
-- Allergen information matters for guest safety: report it exactly as the tools give it and say when something is unknown.`;
+- Allergen information matters for guest safety: report it exactly as the tools give it and say when something is unknown.
+- Allergens come from three places: keyword detection on the ingredient name, Claude (you), and the chef. Whenever you add an ingredient that is new to PlateStack, give its allergens from your own knowledge (create_dish, set_dish_ingredients, add_ingredient_to_dish, create_ingredient, update_ingredient_costs); they are saved as "suggested by Claude" for the chef to confirm. Think about what composite products contain (pesto, Worcestershire sauce, brioche, stock). To audit existing ingredients, use list_ingredient_allergens and update_ingredient_allergens.
+- Prep lists: read get_prep_context, write the list yourself (consolidate shared mise en place, order long cooks first, put each job in a day phase), agree it with the chef, then save_prep_list.
+- Orders: record stock counts with set_stock_levels and suppliers / pack sizes with set_ingredient_supply; read get_order_context, work out what to buy (need minus on hand, whole packs, by supplier), agree it, then save_order. Give the chef the link it returns.`;
 
 // Stubs whose answer the in-app model used to write. Claude can do these itself
 // (allergens come from lookup_dish / get_dish_allergens), so they are not offered.
@@ -38,7 +41,7 @@ const connectorTools = () => getImplementedTools().filter(t => !HIDDEN.has(t.nam
 
 // Tools that delete or overwrite. All but delete_* / remove_*_keyword can be undone.
 const isDestructive = (name) => /^(delete|remove|merge)_/.test(name)
-  || ['cleanup_recipe', 'set_dish_ingredients', 'clear_ingredient_stock'].includes(name);
+  || ['cleanup_recipe', 'set_dish_ingredients', 'clear_ingredient_stock', 'save_prep_list'].includes(name);
 
 // Ready-made jobs, offered by Claude as prompts / slash commands.
 const PROMPTS = [
@@ -53,7 +56,8 @@ const PROMPTS = [
 2. Check whether the dish already exists with search_dishes. If it does, ask me whether to replace its ingredients (set_dish_ingredients) or create a copy.
 3. Use plain, singular ingredient names ("shallot", "double cream") and put preparation in prep_note. Before creating, check unclear names with search_ingredients so you reuse existing ingredients rather than making near-duplicates.
 4. Create it in ONE create_dish call with the full ingredients and directions.
-5. Tell me what was created, list the new ingredients that need a cost, and read back the allergens. If any line on the sheet was unreadable or ambiguous, say so instead of guessing.${a.notes ? `\n\nNotes: ${a.notes}` : ''}`,
+   For every ingredient that is new to PlateStack, give its allergens (EU 14, from your own knowledge; [] if none). Think about composite products: pesto, stock, Worcestershire sauce, bread.
+5. Tell me what was created, list the new ingredients that need a cost, and read back the allergens (say which ones you suggested). If any line on the sheet was unreadable or ambiguous, say so instead of guessing.${a.notes ? `\n\nNotes: ${a.notes}` : ''}`,
   },
   {
     name: 'update_prices_from_invoice',
@@ -71,14 +75,30 @@ const PROMPTS = [
   {
     name: 'stock_check',
     title: 'Stock check',
-    description: 'Walk through a menu\'s shopping list and tick off what you have.',
+    description: 'Count what you have for a menu, so orders only cover what is missing.',
     arguments: [{ name: 'menu', description: 'Menu name', required: true }],
     text: (a) => `Let's do a stock check for the menu "${a.menu}".
 
-1. Get its shopping list with get_shopping_list.
-2. Ask me whether to clear previous stock ticks first (clear_ingredient_stock).
-3. Go through the "to buy" items grouped by category. I'll tell you what we have; mark those with set_ingredient_stock.
-4. Finish with what's left to order and its estimated cost.`,
+1. Get what the menu needs with get_order_context.
+2. Go through it by category (walk-in, dry store, ...). I'll tell you what we have, or send a photo; read amounts as well as you can and ask when unsure.
+3. Record the counts with set_stock_levels (0 for anything we're out of).
+4. Finish with what's short against the menu's needs.`,
+  },
+  {
+    name: 'build_order',
+    title: 'Build an order',
+    description: 'Work out what to order for one or more menus and save it as an order.',
+    arguments: [
+      { name: 'menus', description: 'Menu names, with covers if not the usual, e.g. "Friday a la carte 80, Saturday tasting 40"', required: true },
+      { name: 'date', description: 'Delivery / shopping day (YYYY-MM-DD)', required: false },
+    ],
+    text: (a) => `Build an order for: ${a.menus}${a.date ? ` (for ${a.date})` : ''}.
+
+1. Read what they need with get_order_context (one call, all menus).
+2. Work out what to order: need minus on hand (convert units sensibly), rounded up to whole packs where a pack size is known, grouped by supplier. Skip anything ticked as in stock unless the count says it is short. Ask me about anything with no stock count if it matters.
+3. Show me the order by supplier with quantities, packs and estimated cost, and wait for my OK.
+4. Save it with save_order (one per supplier if I ask) and give me the link.
+5. If you learned a supplier or pack size along the way, offer to save it with set_ingredient_supply.`,
   },
   {
     name: 'plan_prep',
@@ -90,9 +110,10 @@ const PROMPTS = [
     ],
     text: (a) => `Plan prep for the menu "${a.menu}"${a.date ? ` on ${a.date}` : ' today'}.
 
-1. Look at the menu (lookup_menu), its dishes' methods (lookup_dish) and what's already planned (get_today${a.date ? ` with date ${a.date}` : ''}).
-2. Propose a prep list: what to do, in which day phase, in a sensible order (long cooks and anything that needs to chill first). Flag anything that should have started the day before.
-3. After I agree, create the tasks with create_task (type "prep", the right day_phase and due_date), or generate_prep_tasks if I'd rather use the automatic list.`,
+1. Read get_prep_context${a.date ? ` with date ${a.date}` : ''} (add covers if I gave a number). It has every dish's scaled ingredients and method, the day phases, and what is already planned.
+2. Write the prep list like a sous chef would: consolidate shared mise en place across dishes (one "pick and chop 600 g parsley" job, not three), give quantities, order long cooks, braises, doughs and anything that must chill first, and put each job in a day phase. Flag anything that should have started the day before.
+3. Show it to me grouped by day phase and wait for my OK or changes.
+4. Save it with save_prep_list (one call). Tasks I wrote myself are kept.`,
   },
   {
     name: 'cost_menu',
@@ -119,6 +140,18 @@ const PROMPTS = [
 1. Use get_menu_allergens and get_dish_allergens. Report allergens exactly as PlateStack gives them, dish by dish, and say which ingredient each comes from.
 2. ${a.allergies ? 'For each guest allergy, list the dishes they can and cannot have.' : 'Summarise which of the EU 14 each dish contains.'}
 3. Point out anything that looks wrong or missing (an ingredient you'd expect to carry an allergen that isn't flagged, e.g. a sauce containing butter without milk). Don't change allergens without asking; if I agree, use set_ingredient_allergens or add_allergen_keyword.`,
+  },
+  {
+    name: 'allergen_audit',
+    title: 'Allergen audit',
+    description: 'Check every ingredient\'s allergens with Claude\'s own knowledge, not just name keywords.',
+    arguments: [],
+    text: () => `Audit the allergens on PlateStack's ingredients.
+
+1. Page through list_ingredient_allergens with unchecked_only (100 at a time; used_only first if there are many).
+2. For each ingredient, decide which of the EU 14 it contains from your own knowledge, thinking about composite and branded products (pesto: nuts, milk; Worcestershire sauce: fish; brioche: gluten, eggs, milk; most stock cubes: celery). When a name is too vague to know, say so rather than guessing.
+3. Save each page with update_ingredient_allergens (one call per page).
+4. At the end, list what you added that keyword detection had missed, any keyword or chef allergens you think are wrong (tell me; don't remove them), and the dishes most affected.`,
   },
 ];
 

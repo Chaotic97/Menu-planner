@@ -18,6 +18,8 @@ async function init() {
     DROP TABLE IF EXISTS oauth_tokens CASCADE;
     DROP TABLE IF EXISTS oauth_clients CASCADE;
     DROP TABLE IF EXISTS passkey_credentials CASCADE;
+    DROP TABLE IF EXISTS purchase_order_items CASCADE;
+    DROP TABLE IF EXISTS purchase_orders CASCADE;
     DROP TABLE IF EXISTS service_notes CASCADE;
     DROP TABLE IF EXISTS tasks CASCADE;
     DROP TABLE IF EXISTS dish_service_directions CASCADE;

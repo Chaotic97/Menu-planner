@@ -316,6 +316,7 @@ export async function renderShoppingList(container, menuId) {
       <div class="page-header">
         <h1>Shopping List</h1>
         <div class="header-actions">
+          <a href="#/orders" class="btn btn-secondary btn-sm">Orders</a>
           ${shoppingData ? '<span id="sl-overflow-menu"></span>' : ''}
         </div>
       </div>

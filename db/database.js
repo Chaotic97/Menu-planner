@@ -204,6 +204,58 @@ const MIGRATIONS = [
         'voice_mode', 'voice_transcription', 'stt_model_downloaded');
     `,
   },
+  {
+    // Claude-suggested allergens (source 'ai', for the chef to confirm),
+    // supplier / pack / on-hand stock on ingredients, and saved purchase orders.
+    version: 6,
+    sql: `
+      DO $$
+      DECLARE c TEXT;
+      BEGIN
+        FOR c IN SELECT conname FROM pg_constraint
+                 WHERE conrelid = 'ingredient_allergens'::regclass AND contype = 'c'
+                   AND pg_get_constraintdef(oid) LIKE '%source%'
+        LOOP
+          EXECUTE format('ALTER TABLE ingredient_allergens DROP CONSTRAINT %I', c);
+        END LOOP;
+      END $$;
+      ALTER TABLE ingredient_allergens ADD CONSTRAINT ingredient_allergens_source_check
+        CHECK (source IN ('auto','manual','ai'));
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS allergens_checked_at TIMESTAMP DEFAULT NULL;
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS supplier TEXT DEFAULT '';
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS pack_size REAL DEFAULT NULL;
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS pack_unit TEXT DEFAULT '';
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS on_hand_qty REAL DEFAULT NULL;
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS on_hand_unit TEXT DEFAULT '';
+      ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS on_hand_at TIMESTAMP DEFAULT NULL;
+      CREATE TABLE IF NOT EXISTS purchase_orders (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL,
+        for_date TEXT DEFAULT NULL,
+        notes TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS purchase_order_items (
+        id SERIAL PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+        ingredient_id INTEGER DEFAULT NULL REFERENCES ingredients(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        quantity REAL DEFAULT NULL,
+        unit TEXT DEFAULT '',
+        packs REAL DEFAULT NULL,
+        pack_label TEXT DEFAULT '',
+        supplier TEXT DEFAULT '',
+        category TEXT DEFAULT 'other',
+        est_cost REAL DEFAULT NULL,
+        note TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'to_buy' CHECK(status IN ('to_buy','ordered','have')),
+        sort_order INTEGER DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_purchase_order_items_order_id ON purchase_order_items(order_id);
+    `,
+  },
 ];
 
 async function runMigrations(pool) {

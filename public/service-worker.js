@@ -1,4 +1,4 @@
-const CACHE_VERSION = 14;
+const CACHE_VERSION = 15;
 const CACHE_NAME = 'platestack-v' + CACHE_VERSION;
 const API_CACHE_NAME = 'platestack-api-v1';
 
@@ -48,6 +48,7 @@ const PRECACHE_URLS = [
   '/js/pages/serviceNotes.js',
   '/js/pages/settings.js',
   '/js/pages/shoppingList.js',
+  '/js/pages/orders.js',
   '/js/pages/specials.js',
   '/js/pages/today.js',
   '/js/pages/todoView.js',

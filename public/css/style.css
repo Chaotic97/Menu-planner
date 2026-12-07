@@ -891,6 +891,18 @@ textarea.input { resize: vertical; min-height: 80px; }
   font-size: 0.68rem;
 }
 
+/* Suggested by Claude, not yet confirmed by the chef: outlined, with a "?" */
+.allergen-badge.allergen-badge--ai {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.allergen-badge-ai {
+  margin-left: 3px;
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
 /* --- Allergen-specific colours (EU 14) --- */
 /* Muted pastel backgrounds with dark text for readability at small sizes */
 .allergen-celery { background: #d4edda; color: #1e5631; }
@@ -5777,6 +5789,116 @@ textarea.input { resize: vertical; min-height: 80px; }
 }
 
 /* ============================
+   Orders (.or-)
+   ============================ */
+.or-controls { margin-bottom: 12px; }
+
+.or-show-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.or-show-done input { accent-color: var(--ink); }
+
+.or-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+
+.or-card { border-bottom: 1px solid var(--border); }
+
+.or-card-link {
+  display: block;
+  padding: 14px 4px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.or-card-link:hover { background: var(--surface); }
+
+.or-card-name {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+}
+
+.or-card-meta,
+.or-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 4px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.or-card--done .or-card-name { color: var(--text-muted); }
+
+.or-howto {
+  margin: 18px 0 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  max-width: 60ch;
+}
+
+.or-back {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  text-decoration: none;
+}
+
+.or-back:hover { color: var(--text); }
+
+.or-title { margin-top: 2px; }
+
+.or-meta { margin: 0 0 6px; }
+
+.or-notes { margin: 0 0 6px; font-size: 0.9rem; }
+
+.or-item { cursor: default; }
+
+.or-item-end {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.or-ordered-btn {
+  padding: 2px 8px;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.or-ordered-btn:hover { color: var(--text); }
+
+.or-ordered-btn.active {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+
+.or-item--ordered .sl-item-name { color: var(--text-muted); }
+
+@media (max-width: 480px) {
+  .or-item-end { grid-column: 3; margin-top: 4px; }
+}
+
+/* ============================
    Today Page (.ty-)
    ============================ */
 .ty-page {
@@ -6583,6 +6705,32 @@ textarea.input { resize: vertical; min-height: 80px; }
 .il-allergen-manual-label {
   margin-top: 4px;
 }
+
+.il-td-name .allergen-badges { margin: 4px 0 0; }
+
+.il-on-hand {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+/* --- Ingredient List: Claude's allergen suggestions --- */
+.il-ai-allergens {
+  margin-bottom: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.il-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.il-ai-name { flex: 1; font-weight: 500; }
+.il-ai-result { font-size: 0.85rem; color: var(--text-muted); }
+.il-ai-row--done .il-ai-name { color: var(--text-muted); }
 
 /* ============================
    Calendar Page

@@ -464,10 +464,10 @@ export function shoppingQty(item) {
 /**
  * Shopping table from generateShoppingList() groups.
  *   checks  — leading tick-box column (for walking the store room / market)
- *   usedIn  — trailing "used in" column
+ *   usedIn  — trailing "used in" column (headed `usedInLabel`)
  *   total   — estimated total row (number) or null to omit
  */
-export function shoppingTable(groups, { checks = false, usedIn = false, total = null } = {}) {
+export function shoppingTable(groups, { checks = false, usedIn = false, usedInLabel = 'Used in', total = null } = {}) {
   const cols = (checks ? 1 : 0) + 3 + (usedIn ? 1 : 0);
   let rows = '';
   for (const g of groups) {
@@ -493,7 +493,7 @@ export function shoppingTable(groups, { checks = false, usedIn = false, total = 
     <thead><tr>
       ${checks ? '<th class="ps-check"></th>' : ''}
       <th>Ingredient</th><th class="ps-num">Qty</th><th class="ps-num">Est. cost</th>
-      ${usedIn ? '<th>Used in</th>' : ''}
+      ${usedIn ? `<th>${escapeHtml(usedInLabel)}</th>` : ''}
     </tr></thead>
     <tbody>${rows}${totalRow}</tbody>
   </table>`;

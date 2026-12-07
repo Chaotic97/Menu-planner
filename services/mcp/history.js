@@ -10,7 +10,11 @@ const { getDb } = require('../../db/database');
  * Save a snapshot of entity state before mutation.
  * @param {string} entityType - 'dish', 'menu', 'task', 'service_note',
  *   'ingredients' (prices / stock of several ingredients: { rows: [{ id, unit_cost, base_unit, in_stock }] }),
- *   'ingredient_allergens' ({ allergens: [{ allergen, source }] } for entityId)
+ *   'ingredient_allergens' ({ allergens: [{ allergen, source }] } for entityId),
+ *   'ingredient_allergens_many' ({ rows: [{ id, allergens: [{ allergen, source }], checked_at }] }),
+ *   'ingredient_fields' ({ rows: [{ id, fields: { supplier, pack_size, ... } }] }),
+ *   'prep_list' ({ deleted: [task rows], created: [task ids] }),
+ *   'purchase_order' ({ order, items } for update / delete)
  * @param {number} entityId - the entity's primary key
  * @param {string} actionType - 'create', 'update', 'delete'
  * @param {Object|null} previousData - full entity data before the change (null for creates)
@@ -64,6 +68,10 @@ async function restoreSnapshot(historyId, broadcast) {
     } else if (entity_type === 'service_note') {
       await db.prepare('DELETE FROM service_notes WHERE id = ?').run(entity_id);
       if (broadcast) broadcast('service_note_deleted', { id: entity_id });
+    } else if (entity_type === 'purchase_order') {
+      await db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(entity_id);
+      if (broadcast) broadcast('order_deleted', { id: entity_id });
+      return { success: true, message: 'Undone: order removed' };
     }
     return { success: true, message: `Undone: ${entity_type} removed` };
   }
@@ -76,6 +84,10 @@ async function restoreSnapshot(historyId, broadcast) {
     } else if (entity_type === 'menu') {
       await db.prepare('UPDATE menus SET deleted_at = NULL WHERE id = ?').run(entity_id);
       if (broadcast) broadcast('menu_created', { id: entity_id });
+    } else if (entity_type === 'purchase_order') {
+      await db.transaction(tx => restoreOrder(tx, previous_data));
+      if (broadcast) broadcast('order_created', { id: entity_id });
+      return { success: true, message: `Undone: order "${previous_data.order.name}" restored` };
     } else if (entity_type === 'task') {
       // Task was hard-deleted, re-insert from snapshot
       await db.prepare(
@@ -129,6 +141,53 @@ async function restoreSnapshot(historyId, broadcast) {
       });
       if (broadcast) broadcast('ingredient_updated', { id: entity_id });
       return { success: true, message: 'Undone: ingredient allergens restored' };
+    } else if (entity_type === 'purchase_order') {
+      await db.transaction(async (tx) => {
+        await tx.prepare('DELETE FROM purchase_orders WHERE id = ?').run(entity_id);
+        await restoreOrder(tx, previous_data);
+      });
+      if (broadcast) broadcast('order_updated', { id: entity_id });
+      return { success: true, message: `Undone: order "${previous_data.order.name}" restored` };
+    } else if (entity_type === 'prep_list') {
+      await db.transaction(async (tx) => {
+        const created = previous_data.created || [];
+        if (created.length) await tx.prepare(`DELETE FROM tasks WHERE id IN (${created.map(() => '?').join(',')})`).run(...created);
+        for (const row of previous_data.deleted || []) await insertRow(tx, 'tasks', row);
+      });
+      if (broadcast) broadcast('tasks_generated', { menu_id: entity_id || null });
+      return { success: true, message: `Undone: prep list removed${(previous_data.deleted || []).length ? ' and the earlier tasks restored' : ''}` };
+    } else if (entity_type === 'ingredient_fields') {
+      const rows = previous_data.rows || [];
+      await db.transaction(async (tx) => {
+        for (const row of rows) {
+          const cols = Object.keys(row.fields || {}).filter(c => INGREDIENT_FIELDS.includes(c));
+          if (cols.length) {
+            await tx.prepare(`UPDATE ingredients SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map(c => row.fields[c]), row.id);
+          }
+        }
+      });
+      if (broadcast) for (const row of rows) broadcast('ingredient_updated', { id: row.id });
+      return { success: true, message: `Undone: ${rows.length} ingredient(s) restored` };
+    } else if (entity_type === 'ingredient_allergens_many') {
+      const rows = previous_data.rows || [];
+      await db.transaction(async (tx) => {
+        for (const row of rows) {
+          await tx.prepare('DELETE FROM ingredient_allergens WHERE ingredient_id = ?').run(row.id);
+          for (const a of row.allergens || []) {
+            await tx.prepare('INSERT INTO ingredient_allergens (ingredient_id, allergen, source) VALUES (?, ?, ?)').run(row.id, a.allergen, a.source);
+          }
+          await tx.prepare('UPDATE ingredients SET allergens_checked_at = ? WHERE id = ?').run(row.checked_at || null, row.id);
+        }
+        const ids = rows.map(r => r.id);
+        if (ids.length) {
+          const dishes = await tx.prepare(
+            `SELECT DISTINCT dish_id FROM dish_ingredients WHERE ingredient_id IN (${ids.map(() => '?').join(',')})`
+          ).all(...ids);
+          for (const d of dishes) await refreshDishAllergenRows(tx, d.dish_id);
+        }
+      });
+      if (broadcast) for (const row of rows) broadcast('ingredient_updated', { id: row.id });
+      return { success: true, message: `Undone: allergens of ${rows.length} ingredient(s) restored` };
     }
     return { success: true, message: `Undone: ${entity_type} restored to previous state` };
   }
@@ -221,6 +280,22 @@ async function refreshDishAllergenRows(tx, dishId) {
   for (const r of rows) {
     await tx.prepare("INSERT INTO dish_allergens (dish_id, allergen, source) VALUES (?, ?, 'auto') ON CONFLICT DO NOTHING").run(dishId, r.allergen);
   }
+}
+
+// Ingredient columns an 'ingredient_fields' snapshot may restore.
+const INGREDIENT_FIELDS = ['supplier', 'pack_size', 'pack_unit', 'on_hand_qty', 'on_hand_unit', 'on_hand_at'];
+
+/** Re-insert a row exactly as it was saved (column names come from our own snapshot). */
+async function insertRow(tx, table, row) {
+  const cols = Object.keys(row).filter(c => /^[a-z_]+$/.test(c));
+  await tx.prepare(`INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`)
+    .run(...cols.map(c => row[c]));
+}
+
+/** Put back an order and its lines from a { order, items } snapshot. */
+async function restoreOrder(tx, data) {
+  await insertRow(tx, 'purchase_orders', data.order);
+  for (const item of data.items || []) await insertRow(tx, 'purchase_order_items', item);
 }
 
 /**

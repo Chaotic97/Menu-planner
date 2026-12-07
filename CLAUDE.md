@@ -40,7 +40,7 @@ db/seed-pg.sql               — Allergen keyword seed data
 middleware/                   — auth.js, asyncHandler.js, rateLimit.js
 services/                    — Business logic (allergens, costs, importers, exporters)
 services/mcp/                — tools.js (tool registry + handlers), mcpServer.js (tools over MCP), history.js (undo snapshots), oauthStore.js (connector OAuth)
-routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, calendar, oauth (root: /.well-known, /oauth/*), mcp (root: /mcp)
+routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, calendar, orders, oauth (root: /.well-known, /oauth/*), mcp (root: /mcp)
 public/index.html            — SPA shell with sidebar + mobile bottom tab bar
 public/js/app.js             — Hash router, auth, theme, sidebar state
 public/js/api.js             — SOLE HTTP layer (never call fetch() elsewhere)
@@ -86,10 +86,12 @@ tests/helpers/               — setupTestApp.js, auth.js
 - The upgrade request must carry an authenticated session (checked in `server.js`).
 - Server: `req.broadcast('event_type', payload, req.headers['x-client-id'])` on every mutation.
 - Client: `window.addEventListener('sync:event_type', handler)` — clean up on `hashchange`.
-- Event types: `dish_created/updated/deleted`, `menu_created/updated/deleted`, `task_created/updated/deleted`, `tasks_generated`, `tasks_batch_updated`, `ingredient_created/updated`, `ingredients_stock_cleared`, `service_note_created/updated/deleted`, `special_created/updated/deleted`
+- Event types: `dish_created/updated/deleted`, `menu_created/updated/deleted`, `task_created/updated/deleted`, `tasks_generated`, `tasks_batch_updated`, `ingredient_created/updated`, `ingredients_stock_cleared`, `service_note_created/updated/deleted`, `special_created/updated/deleted`, `order_created/updated/deleted`
 
 ### Architecture Patterns
 - **Tasks vs Shopping**: Separate systems. Tasks (`tasks` table, `#/todos`) = prep + custom. Shopping (`#/shopping`) = computed on-the-fly from menu ingredients.
+- **Claude writes the lists**: prep lists (`get_prep_context` → `save_prep_list`, saved as `source='auto'` prep tasks) and orders (`get_order_context` → `save_order` into `purchase_orders`, shown at `#/orders/:id`) are worked out by Claude through the connector; the app shows, ticks off and prints them.
+- **Allergen sources**: `ingredient_allergens.source` is `auto` (keyword in the name), `ai` (suggested by Claude, shown as an outlined "?" badge until the chef confirms it, which makes it `manual`) or `manual`. Connector tools that create an ingredient require Claude's allergens for it.
 - **Task promotion**: Editing content fields of `source='auto'` tasks promotes to `source='manual'`. Toggling `completed` does not.
 - **Directions vs chefs_notes**: Structured steps in `dish_directions` table. Legacy `chefs_notes` is fallback. Adding steps clears `chefs_notes` on save.
 - **Ingredient rows**: `GET /api/dishes/:id` returns mixed `row_type: 'ingredient'` and `row_type: 'section'` — filter before cost calcs.
@@ -100,7 +102,7 @@ tests/helpers/               — setupTestApp.js, auth.js
 - **Soft deletes**: Records with `deleted_at` older than 7 days are hard-deleted on startup.
 
 ### Claude connector (MCP)
-- `POST /mcp` (stateless Streamable HTTP) exposes the `services/mcp/tools.js` handlers as MCP tools (`services/mcp/mcpServer.js`). Tools marked `readOnly: true` are `readOnlyHint` (never mark a tool that writes); `delete_*` / `remove_*` / `merge_*` / `cleanup_recipe` / `undo_change` are `destructiveHint`. Stubs the old in-app model used to finish are hidden (`HIDDEN`). It also serves MCP prompts (ready-made jobs such as entering a chef sheet or updating prices from an invoice). There is no in-app AI any more: Claude, through the connector, is the assistant.
+- `POST /mcp` (stateless Streamable HTTP) exposes the `services/mcp/tools.js` handlers as MCP tools (`services/mcp/mcpServer.js`). Tools marked `readOnly: true` are `readOnlyHint` (never mark a tool that writes); `delete_*` / `remove_*` / `merge_*` / `cleanup_recipe` / `set_dish_ingredients` / `clear_ingredient_stock` / `save_prep_list` / `undo_change` are `destructiveHint`. Stubs the old in-app model used to finish are hidden (`HIDDEN`). It also serves MCP prompts (ready-made jobs such as entering a chef sheet or updating prices from an invoice). There is no in-app AI any more: Claude, through the connector, is the assistant.
 - Auth is our own OAuth 2.1 server (`routes/oauth.js`): discovery at `/.well-known/oauth-*`, dynamic client registration, PKCE S256 required, 1 h access / 60-day rotating refresh tokens. Approval needs a signed-in session; signed-out users go through `/app#/login` and `afterLogin()` returns them (only to `/oauth/authorize?`).
 - No browser sends `X-Client-Date` on connector calls: "today" comes from the `kitchen_timezone` setting saved at approval (`clockInTimeZone()` / `runWithClock()` in `services/clock.js`).
 - These routes are mounted at the root, outside `/api`, so `authMiddleware` does not cover them — each checks auth itself.
@@ -124,7 +126,7 @@ tests/helpers/               — setupTestApp.js, auth.js
 | Table | Purpose |
 |-------|---------|
 | `dishes` | id, name, category, photo_path, chefs_notes, suggested_price, is_favorite, batch_yield, manual_costs (JSON), deleted_at |
-| `ingredients` | id, name, unit_cost, base_unit, category, in_stock |
+| `ingredients` | id, name, unit_cost, base_unit, category, in_stock, supplier, pack_size, pack_unit, on_hand_qty/unit/at (last stock count), allergens_checked_at (Claude) |
 | `dish_ingredients` | dish_id, ingredient_id, quantity, unit, prep_note, sort_order |
 | `dish_section_headers` | Visual dividers in ingredient list |
 | `dish_directions` | type (step/section), text, sort_order |
@@ -132,6 +134,8 @@ tests/helpers/               — setupTestApp.js, auth.js
 | `dish_substitutions` | Allergen substitution mappings |
 | `dish_tags` / `tags` | Tagging system |
 | `allergen_keywords` | keyword→allergen detection mappings |
+| `ingredient_allergens` | ingredient_id, allergen, source (auto/ai/manual) |
+| `purchase_orders` / `purchase_order_items` | Orders Claude builds: name, for_date, status (open/done); lines with quantity, packs, supplier, est_cost, status (to_buy/ordered/have) |
 | `menus` | id, name, sell_price, expected_covers, guest_allergies, allergen_covers, deleted_at |
 | `menu_dishes` | menu_id, dish_id, sort_order, servings |
 | `weekly_specials` | dish_id, week_start/end, notes, is_active |
