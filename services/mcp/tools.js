@@ -12,6 +12,12 @@ const { today, addDays: clockAddDays } = require('../clock');
 const { saveSnapshot } = require('./history');
 const { getDishAllergens, getDishAllergensBatch } = require('../allergenDetector');
 const { round2 } = require('../costCalculator');
+const { saveIngredients, saveDishTags, saveDishDirections } = require('../dishSave');
+
+// Must match the CHECK constraint on dishes.category in db/schema-pg.sql.
+const DISH_CATEGORIES = ['starter', 'main', 'dessert', 'side', 'soup', 'salad', 'bread', 'sauce', 'beverage', 'other'];
+const EU_ALLERGENS = ['celery', 'gluten', 'crustaceans', 'eggs', 'fish', 'lupin', 'milk', 'molluscs', 'mustard', 'nuts', 'peanuts', 'sesame', 'soy', 'sulphites'];
+const MAX_RECIPE_ROWS = 200;
 
 // ─── Tool Definitions ────────────────────────────────────────────
 
@@ -34,7 +40,7 @@ const TOOL_REGISTRY = [
   },
   {
     name: 'create_dish',
-    description: 'Create a new dish in PlateStack. Use when the user wants to add a new dish/recipe. Only create actual food or drink items — never create non-food items like section headers, menu labels, prices, or descriptions as dishes.',
+    description: 'Create a new dish in PlateStack, optionally with its whole recipe in one call: ingredients (with section headings), method, batch yield, price, tags and allergens. Use it to enter a recipe from a photo, chef sheet or document: pass everything at once rather than adding ingredients one by one. Ingredients are matched to existing ones by exact name (case-insensitive) and created if new; the result lists which were new, since new ingredients have no cost yet. Allergens are also detected from the ingredients automatically. Only create actual food or drink items — never create non-food items like section headers, menu labels, prices, or descriptions as dishes.',
     input_schema: {
       type: 'object',
       properties: {
@@ -42,9 +48,45 @@ const TOOL_REGISTRY = [
         category: {
           type: 'string',
           description: 'Category of the dish',
-          enum: ['starter', 'main', 'side', 'dessert', 'sauce', 'bread', 'mise en place', 'other'],
+          enum: DISH_CATEGORIES,
         },
         description: { type: 'string', description: 'Brief description of the dish' },
+        ingredients: {
+          type: 'array',
+          maxItems: MAX_RECIPE_ROWS,
+          description: 'The ingredient list in order. Each item is an ingredient ({ name, quantity, unit, prep_note }) or a section heading ({ section: "For the sauce" }). The same ingredient may appear more than once (e.g. butter in the sauce and butter to finish).',
+          items: {
+            type: 'object',
+            properties: {
+              section: { type: 'string', description: 'A heading that starts a group of ingredients. When set, leave the other fields out.' },
+              name: { type: 'string', description: 'Ingredient name, singular and plain (e.g. "shallot", "double cream"). Put preparation in prep_note, not the name.' },
+              quantity: { type: 'number', description: 'Amount, for one batch' },
+              unit: { type: 'string', description: 'One of g, kg, ml, L, oz, lb, each, bunch, sprig, pinch, tbsp, tsp, cup' },
+              prep_note: { type: 'string', description: 'e.g. "finely diced", "to finish"' },
+            },
+          },
+        },
+        directions: {
+          type: 'array',
+          maxItems: MAX_RECIPE_ROWS,
+          description: 'The method in order: steps, optionally grouped under section headings.',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['step', 'section'], description: "'section' for a heading, 'step' for an instruction (default)" },
+              text: { type: 'string' },
+            },
+            required: ['text'],
+          },
+        },
+        batch_yield: { type: 'number', description: 'Portions one batch makes (default 1)' },
+        suggested_price: { type: 'number', description: 'Menu price per portion, if known' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Tags such as "vegetarian" or "winter"' },
+        allergens: {
+          type: 'array',
+          items: { type: 'string', enum: EU_ALLERGENS },
+          description: 'Allergens the recipe states that ingredient detection might miss. Only list allergens the source actually states.',
+        },
       },
       required: ['name'],
     },
@@ -925,18 +967,61 @@ const handlers = {
       };
     }
 
-    const db = await getDb();
-    const result = await db.prepare('INSERT INTO dishes (name, description, category) VALUES (?, ?, ?)').run(
-      input.name, input.description || '', input.category || 'other'
-    );
-    const id = result.lastInsertRowid;
-    const undoId = await saveSnapshot('dish', id, 'create', null);
+    const recipe = validateRecipe(input);
+    if (recipe.error) return { success: false, message: recipe.error };
 
-    if (opts.broadcast) opts.broadcast('dish_created', { id });
+    const db = await getDb();
+    const { id, newIngredients } = await db.transaction(async (tx) => {
+      // Note which ingredients exist already, so the reply can say which are new.
+      const byKey = new Map();
+      for (const r of recipe.ingredients) {
+        if (r.name && !byKey.has(r.name.toLowerCase())) byKey.set(r.name.toLowerCase(), r.name);
+      }
+      const names = [...byKey.values()];
+      const known = new Set();
+      for (const name of names) {
+        // ingredients.name is citext, so this match ignores case
+        if (await tx.prepare('SELECT 1 FROM ingredients WHERE name = ?').get(name)) known.add(name);
+      }
+
+      const result = await tx.prepare(
+        'INSERT INTO dishes (name, description, category, batch_yield, suggested_price) VALUES (?, ?, ?, ?, ?)'
+      ).run(recipe.name, recipe.description, recipe.category, recipe.batch_yield, recipe.suggested_price);
+      const dishId = result.lastInsertRowid;
+
+      await saveIngredients(tx, dishId, recipe.ingredients.map(r => (r.section ? { section_header: r.section } : r)));
+      await saveDishDirections(tx, dishId, recipe.directions);
+      await saveDishTags(tx, dishId, recipe.tags);
+      for (const allergen of recipe.allergens) {
+        await tx.prepare("INSERT INTO dish_allergens (dish_id, allergen, source) VALUES (?, ?, 'manual') ON CONFLICT DO NOTHING")
+          .run(dishId, allergen);
+      }
+      const { updateDishAllergens } = require('../allergenDetector');
+      await updateDishAllergens(dishId, tx);
+
+      return { id: dishId, newIngredients: names.filter(n => !known.has(n)) };
+    });
+
+    const undoId = await saveSnapshot('dish', id, 'create', null);
+    if (opts.broadcast) {
+      if (newIngredients.length) opts.broadcast('ingredient_created', { dish_id: id });
+      opts.broadcast('dish_created', { id });
+    }
+
+    const ingredientCount = recipe.ingredients.filter(r => r.name).length;
+    const stepCount = recipe.directions.filter(d => d.type !== 'section').length;
+    const allergens = (await getDishAllergens(id)).map(a => a.allergen || a);
+    const parts = [];
+    if (ingredientCount) parts.push(`${ingredientCount} ingredient${ingredientCount === 1 ? '' : 's'}`);
+    if (stepCount) parts.push(`${stepCount} step${stepCount === 1 ? '' : 's'}`);
 
     return {
       success: true,
-      message: `Dish "${input.name}" created.`,
+      message: `Dish "${recipe.name}" created${parts.length ? ` with ${parts.join(' and ')}` : ''}.`
+        + (newIngredients.length ? ` ${newIngredients.length} ingredient${newIngredients.length === 1 ? ' is' : 's are'} new to PlateStack and need${newIngredients.length === 1 ? 's' : ''} a cost.` : ''),
+      dish_id: id,
+      new_ingredients: newIngredients.length ? newIngredients : undefined,
+      allergens: ingredientCount || recipe.allergens.length ? [...new Set(allergens)] : undefined,
       entityType: 'dish',
       entityId: id,
       undoId,
@@ -3165,6 +3250,86 @@ const handlers = {
 // An id must name a live record; otherwise fall back to a fuzzy name match.
 // (An id that matched nothing used to pass through, so updates "succeeded"
 // while changing nothing.)
+/**
+ * Check and normalise create_dish input.
+ * Returns { error } or the clean recipe: { name, description, category,
+ * batch_yield, suggested_price, ingredients, directions, tags, allergens }.
+ */
+function validateRecipe(input) {
+  const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+
+  const name = str(input.name);
+  if (!name) return { error: 'A dish needs a name.' };
+
+  const category = input.category === undefined ? 'main' : input.category;
+  if (!DISH_CATEGORIES.includes(category)) {
+    return { error: `category must be one of: ${DISH_CATEGORIES.join(', ')}.` };
+  }
+
+  const batchYield = input.batch_yield === undefined || input.batch_yield === null ? 1 : input.batch_yield;
+  if (!isNum(batchYield) || batchYield <= 0) return { error: 'batch_yield must be a number above 0.' };
+
+  const price = input.suggested_price === undefined || input.suggested_price === null ? 0 : input.suggested_price;
+  if (!isNum(price) || price < 0) return { error: 'suggested_price must be a number of 0 or more.' };
+
+  const list = (v, label) => {
+    if (v === undefined || v === null) return [];
+    if (!Array.isArray(v)) throw new Error(`${label} must be a list.`);
+    if (v.length > MAX_RECIPE_ROWS) throw new Error(`${label} can have at most ${MAX_RECIPE_ROWS} entries.`);
+    return v;
+  };
+
+  try {
+    const ingredients = [];
+    list(input.ingredients, 'ingredients').forEach((row, i) => {
+      if (!row || typeof row !== 'object') throw new Error(`ingredients[${i}] must be an object.`);
+      const section = str(row.section);
+      if (section) { ingredients.push({ section }); return; }
+      const ingName = str(row.name);
+      if (!ingName) throw new Error(`ingredients[${i}] needs a name (or a section heading).`);
+      if (row.quantity !== undefined && row.quantity !== null && (!isNum(row.quantity) || row.quantity < 0)) {
+        throw new Error(`ingredients[${i}] (${ingName}): quantity must be a number of 0 or more.`);
+      }
+      ingredients.push({
+        name: ingName,
+        quantity: row.quantity || 0,
+        unit: str(row.unit) || 'each',
+        prep_note: str(row.prep_note),
+      });
+    });
+
+    const directions = [];
+    list(input.directions, 'directions').forEach((row, i) => {
+      const text = str(row && row.text);
+      if (!text) throw new Error(`directions[${i}] needs text.`);
+      directions.push({ type: row.type === 'section' ? 'section' : 'step', text });
+    });
+
+    const tags = list(input.tags, 'tags').map(str).filter(Boolean);
+
+    const allergens = list(input.allergens, 'allergens');
+    const unknown = allergens.filter(a => !EU_ALLERGENS.includes(a));
+    if (unknown.length) {
+      throw new Error(`Unknown allergen${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Use: ${EU_ALLERGENS.join(', ')}.`);
+    }
+
+    return {
+      name,
+      description: str(input.description),
+      category,
+      batch_yield: batchYield,
+      suggested_price: price,
+      ingredients,
+      directions,
+      tags,
+      allergens: [...new Set(allergens)],
+    };
+  } catch (err) {
+    return { error: err.message };
+  }
+}
+
 async function resolveDish(db, input) {
   if (input.dish_id) {
     const dish = await db.prepare('SELECT id, name FROM dishes WHERE id = ? AND deleted_at IS NULL').get(input.dish_id);

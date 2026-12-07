@@ -9,6 +9,7 @@ PlateStack has no built-in AI. Claude (claude.ai, the desktop app, or any MCP cl
 ## Files
 - `services/mcp/tools.js` — `TOOL_REGISTRY` (name, description, input_schema, `readOnly`) and the `handlers` object.
 - `services/mcp/mcpServer.js` — turns the registry into MCP tools: annotations, `HIDDEN` stubs, `OVERRIDES`, `undo_change`.
+- `services/dishSave.js` — saves a dish's ingredients, tags and directions; shared with `routes/dishes.js` so `create_dish` (which takes a whole recipe in one call) stores dishes exactly as the dish form does.
 - `services/mcp/history.js` — undo snapshots in `ai_history` (24 h, purged daily from `server.js`).
 - `services/mcp/oauthStore.js` + `routes/oauth.js` — OAuth 2.1 sign-in for the connector.
 

@@ -256,6 +256,82 @@ describe('MCP endpoint', () => {
     expect(steps).toEqual([{ type: 'section', text: 'Base' }, { type: 'step', text: 'Simmer rice in stock for 90 minutes.' }]);
   });
 
+  test('create_dish saves a whole recipe in one call', async () => {
+    await db.prepare("INSERT INTO ingredients (name, unit_cost) VALUES ('Shallot', 0.004) ON CONFLICT DO NOTHING").run();
+    broadcasts.length = 0;
+    const res = await callTool(token, 'create_dish', {
+      name: 'Connector Beurre Blanc',
+      category: 'sauce',
+      batch_yield: 8,
+      suggested_price: 4.5,
+      ingredients: [
+        { section: 'Reduction' },
+        { name: 'shallot', quantity: 50, unit: 'g', prep_note: 'finely diced' },
+        { name: 'Connector White Wine', quantity: 200, unit: 'ml' },
+        { section: 'To finish' },
+        { name: 'Connector Butter', quantity: 250, unit: 'g', prep_note: 'cold, cubed' },
+        { name: 'connector butter', quantity: 10, unit: 'g', prep_note: 'to gloss' },
+      ],
+      directions: [
+        { type: 'section', text: 'Reduction' },
+        { text: 'Reduce wine and shallot to a glaze.' },
+        { text: 'Whisk in the butter a cube at a time.' },
+      ],
+      tags: ['classic'],
+      allergens: ['sulphites'],
+    });
+    expect(res.isError).toBe(false);
+    const data = dataOf(res);
+    const id = data.dish_id;
+    expect(res.content[0].text).toContain('with 4 ingredients and 2 steps');
+    // Shallot already existed (matched regardless of case); the other two are new.
+    expect(data.new_ingredients).toEqual(['Connector White Wine', 'Connector Butter']);
+    expect(data.allergens).toEqual(expect.arrayContaining(['milk', 'sulphites']));
+
+    const dish = await db.prepare('SELECT category, batch_yield, suggested_price FROM dishes WHERE id = ?').get(id);
+    expect(dish).toEqual({ category: 'sauce', batch_yield: 8, suggested_price: 4.5 });
+
+    // Repeated ingredient is kept as two rows, in order, under its sections.
+    const rows = await db.prepare(
+      'SELECT i.name, di.quantity, di.unit, di.prep_note, di.sort_order FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY di.sort_order'
+    ).all(id);
+    expect(rows.map(r => [r.name, r.quantity, r.prep_note, r.sort_order])).toEqual([
+      ['Shallot', 50, 'finely diced', 1],
+      ['Connector White Wine', 200, '', 2],
+      ['Connector Butter', 250, 'cold, cubed', 4],
+      ['Connector Butter', 10, 'to gloss', 5],
+    ]);
+    const sections = await db.prepare('SELECT label, sort_order FROM dish_section_headers WHERE dish_id = ? ORDER BY sort_order').all(id);
+    expect(sections).toEqual([{ label: 'Reduction', sort_order: 0 }, { label: 'To finish', sort_order: 3 }]);
+
+    const steps = await db.prepare('SELECT type, text FROM dish_directions WHERE dish_id = ? ORDER BY sort_order').all(id);
+    expect(steps.map(s => s.type)).toEqual(['section', 'step', 'step']);
+    const manual = await db.prepare("SELECT allergen FROM dish_allergens WHERE dish_id = ? AND source = 'manual'").all(id);
+    expect(manual).toEqual([{ allergen: 'sulphites' }]);
+    expect(broadcasts.map(b => b.type)).toEqual(expect.arrayContaining(['dish_created', 'ingredient_created']));
+
+    // Undo removes the dish.
+    await callTool(token, 'undo_change', { undo_id: data.undo_id });
+    const gone = await db.prepare('SELECT deleted_at FROM dishes WHERE id = ?').get(id);
+    expect(gone.deleted_at).not.toBeNull();
+  });
+
+  test('create_dish rejects a bad recipe without saving anything', async () => {
+    const before = (await db.prepare('SELECT COUNT(*) AS n FROM dishes').get()).n;
+    const bad = [
+      { name: 'Bad Category', category: 'mise en place' },
+      { name: 'Bad Yield', batch_yield: 0 },
+      { name: 'Bad Row', ingredients: [{ quantity: 5 }] },
+      { name: 'Bad Qty', ingredients: [{ name: 'salt', quantity: -1 }] },
+      { name: 'Bad Allergen', allergens: ['shellfish'] },
+    ];
+    for (const args of bad) {
+      const res = await callTool(token, 'create_dish', args);
+      expect(res.isError).toBe(true);
+    }
+    expect((await db.prepare('SELECT COUNT(*) AS n FROM dishes').get()).n).toBe(before);
+  });
+
   test("'today' is the kitchen's day from the timezone saved at sign-in", async () => {
     const tz = await db.prepare("SELECT value FROM settings WHERE key = 'kitchen_timezone'").get();
     expect(tz.value).toBe('America/New_York');
