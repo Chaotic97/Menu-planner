@@ -762,23 +762,24 @@ const TOOL_REGISTRY = [
   // ─── Recipe Building Tools ─────────────────────────────────────
   {
     name: 'add_ingredient_to_dish',
-    description: 'Add an ingredient to a dish recipe. Creates the ingredient in the system if it doesn\'t exist. Use when the user says "add 500g flour to the focaccia".',
+    description: 'Add one ingredient row to an existing dish (for a new dish, pass the whole ingredient list to create_dish instead). The ingredient is matched by exact name, ignoring case. If there is no exact match but similar ingredients exist, nothing is added and the similar ones are listed: call again with ingredient_id to use one of them, or create_new: true to add a new ingredient. A dish may list the same ingredient more than once (e.g. butter in the sauce and butter to finish).',
     input_schema: {
       type: 'object',
       properties: {
         dish_id: { type: 'number', description: 'ID of the dish' },
         dish_name: { type: 'string', description: 'Name of the dish (fuzzy matched if no ID)' },
         ingredient_name: { type: 'string', description: 'Name of the ingredient to add' },
-        quantity: { type: 'number', description: 'Quantity of the ingredient' },
-        unit: { type: 'string', description: 'Unit of measurement (e.g. g, kg, ml, L, each, bunch)' },
-        prep_note: { type: 'string', description: 'Prep instructions (e.g. "diced", "julienned", "room temperature")' },
+        ingredient_id: { type: 'number', description: 'ID of an existing ingredient to use (from search_ingredients or a previous suggestion)' },
+        create_new: { type: 'boolean', description: 'Create ingredient_name as a new ingredient even though similar ones exist' },
+        quantity: { type: 'number', description: 'Quantity of the ingredient, for one batch' },
+        unit: { type: 'string', description: 'One of g, kg, ml, L, oz, lb, each, bunch, sprig, pinch, tbsp, tsp, cup' },
+        prep_note: { type: 'string', description: 'Prep instructions (e.g. "diced", "julienned", "to finish")' },
       },
-      required: ['ingredient_name'],
     },
   },
   {
     name: 'remove_ingredient_from_dish',
-    description: 'Remove an ingredient from a dish recipe. Use when the user says "remove the cream from the soup" or "take out the butter".',
+    description: 'Remove one ingredient row from a dish. The ingredient is matched by exact name (ignoring case) or ingredient_id. If the dish lists that ingredient more than once, pass prep_note or quantity to say which row; otherwise the rows are listed and nothing is removed.',
     input_schema: {
       type: 'object',
       properties: {
@@ -786,8 +787,9 @@ const TOOL_REGISTRY = [
         dish_name: { type: 'string', description: 'Name of the dish (fuzzy matched if no ID)' },
         ingredient_name: { type: 'string', description: 'Name of the ingredient to remove' },
         ingredient_id: { type: 'number', description: 'ID of the ingredient to remove (if known)' },
+        prep_note: { type: 'string', description: 'Prep note of the row to remove, when the ingredient appears more than once' },
+        quantity: { type: 'number', description: 'Quantity of the row to remove, when the ingredient appears more than once' },
       },
-      required: ['ingredient_name'],
     },
   },
   {
@@ -2762,52 +2764,78 @@ const handlers = {
   async add_ingredient_to_dish(input, opts) {
     const db = await getDb();
     const resolved = await resolveDish(db, input);
-    if (!resolved) return { description: 'Dish not found', message: 'Could not find that dish.' };
+    if (!resolved) return { success: false, message: 'Could not find that dish.' };
     const { dishId, dishName } = resolved;
 
-    // Find or create the ingredient
-    let ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE name ILIKE ? LIMIT 1').get(`%${input.ingredient_name}%`);
+    const name = typeof input.ingredient_name === 'string' ? input.ingredient_name.trim() : '';
+    if (input.quantity !== undefined && input.quantity !== null
+      && (typeof input.quantity !== 'number' || !Number.isFinite(input.quantity) || input.quantity < 0)) {
+      return { success: false, message: 'quantity must be a number of 0 or more.' };
+    }
+
+    // Exact matches only: a substring match would put "Salted butter" in for "salt".
+    let ingredient = null;
+    if (input.ingredient_id) {
+      ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE id = ?').get(input.ingredient_id);
+      if (!ingredient) return { success: false, message: `No ingredient has id ${input.ingredient_id}.` };
+    } else {
+      if (!name) return { success: false, message: 'Give ingredient_name or ingredient_id.' };
+      ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE name = ?').get(name);
+      if (!ingredient && !input.create_new) {
+        const similar = await findSimilarIngredients(db, name);
+        if (similar.length) {
+          return {
+            success: false,
+            message: `No ingredient is called exactly "${name}", but these are similar. Nothing was added: call again with ingredient_id to use one, or create_new: true to add "${name}" as a new ingredient.`,
+            similar_ingredients: similar,
+          };
+        }
+      }
+    }
 
     if (opts.preview) {
       const qty = input.quantity ? `${input.quantity} ${input.unit || ''}` : '';
-      const prep = input.prep_note ? ` (${input.prep_note})` : '';
-      const ingLabel = ingredient ? ingredient.name : input.ingredient_name;
+      const label = ingredient ? ingredient.name : name;
       return {
-        description: `Add ${qty} ${ingLabel}${prep} to "${dishName}"`,
-        message: `I'll add ${qty ? qty + ' ' : ''}${ingLabel}${prep} to "${dishName}".${!ingredient ? ` This will also create "${input.ingredient_name}" as a new ingredient.` : ''}`,
+        description: `Add ${qty} ${label} to "${dishName}"`,
+        message: `I'll add ${qty ? qty + ' ' : ''}${label} to "${dishName}".`,
       };
     }
 
-    // Create ingredient if it doesn't exist
-    if (!ingredient) {
-      await db.prepare('INSERT INTO ingredients (name) VALUES (?)').run(input.ingredient_name);
-      ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE name = ?').get(input.ingredient_name);
-      if (opts.broadcast) opts.broadcast('ingredient_created', { id: ingredient.id });
+    let created = false;
+    const row = await db.transaction(async (tx) => {
+      let ing = ingredient;
+      if (!ing) {
+        await tx.prepare('INSERT INTO ingredients (name) VALUES (?) ON CONFLICT DO NOTHING').run(name);
+        ing = await tx.prepare('SELECT id, name FROM ingredients WHERE name = ?').get(name);
+        created = true;
+      }
+      // Rows and section headers share one ordering; go after both.
+      const { mx } = await tx.prepare(`
+        SELECT GREATEST(
+          (SELECT COALESCE(MAX(sort_order), -1) FROM dish_ingredients WHERE dish_id = ?),
+          (SELECT COALESCE(MAX(sort_order), -1) FROM dish_section_headers WHERE dish_id = ?)
+        ) AS mx`).get(dishId, dishId);
+      await tx.prepare(
+        'INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run(dishId, ing.id, input.quantity || 0, (input.unit || '').trim() || 'each', (input.prep_note || '').trim(), mx + 1);
+      const { updateDishAllergens } = require('../allergenDetector');
+      await updateDishAllergens(dishId, tx);
+      return ing;
+    });
+
+    if (opts.broadcast) {
+      if (created) opts.broadcast('ingredient_created', { id: row.id });
+      opts.broadcast('dish_updated', { id: dishId });
     }
-
-    // Check if already on this dish (UNIQUE constraint)
-    const existing = await db.prepare('SELECT 1 FROM dish_ingredients WHERE dish_id = ? AND ingredient_id = ?').get(dishId, ingredient.id);
-    if (existing) {
-      return { success: false, message: `"${ingredient.name}" is already on "${dishName}". Update the quantity in the dish form instead.` };
-    }
-
-    // Get next sort_order
-    const maxSort = (await db.prepare('SELECT COALESCE(MAX(sort_order), -1) as mx FROM dish_ingredients WHERE dish_id = ?').get(dishId)).mx;
-
-    await db.prepare(
-      'INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(dishId, ingredient.id, Number(input.quantity) || 0, input.unit || 'each', input.prep_note || '', maxSort + 1);
-
-    // Re-run allergen detection
-    const { updateDishAllergens } = require('../allergenDetector');
-    await updateDishAllergens(dishId);
-
-    if (opts.broadcast) opts.broadcast('dish_updated', { id: dishId });
 
     const qty = input.quantity ? `${input.quantity} ${input.unit || ''}` : '';
     return {
       success: true,
-      message: `Added ${qty ? qty + ' ' : ''}${ingredient.name} to "${dishName}".`,
+      message: `Added ${qty ? qty + ' ' : ''}${row.name} to "${dishName}".`
+        + (created ? ` "${row.name}" is new to PlateStack and needs a cost.` : ''),
+      ingredient_id: row.id,
+      new_ingredient: created || undefined,
       entityType: 'dish',
       entityId: dishId,
     };
@@ -2816,42 +2844,59 @@ const handlers = {
   async remove_ingredient_from_dish(input, opts) {
     const db = await getDb();
     const resolved = await resolveDish(db, input);
-    if (!resolved) return { success: true, message: 'Dish not found.' };
+    if (!resolved) return { success: false, message: 'Could not find that dish.' };
     const { dishId, dishName } = resolved;
 
-    // Find the ingredient
-    let ingredientId = input.ingredient_id;
-    let ingredientName = input.ingredient_name;
-    if (!ingredientId && ingredientName) {
-      const ing = await db.prepare(
-        'SELECT di.ingredient_id, i.name FROM dish_ingredients di JOIN ingredients i ON di.ingredient_id = i.id WHERE di.dish_id = ? AND i.name ILIKE ? LIMIT 1'
-      ).get(dishId, `%${ingredientName}%`);
-      if (ing) { ingredientId = ing.ingredient_id; ingredientName = ing.name; }
-    }
+    const name = typeof input.ingredient_name === 'string' ? input.ingredient_name.trim() : '';
+    if (!input.ingredient_id && !name) return { success: false, message: 'Give ingredient_name or ingredient_id.' };
 
-    if (!ingredientId) {
-      return { success: true, message: `Could not find "${input.ingredient_name}" on "${dishName}".` };
-    }
+    let rows = await db.prepare(`
+      SELECT di.id, di.ingredient_id, i.name, di.quantity, di.unit, di.prep_note
+      FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id
+      WHERE di.dish_id = ? AND ${input.ingredient_id ? 'di.ingredient_id = ?' : 'i.name = ?'}
+      ORDER BY di.sort_order`).all(dishId, input.ingredient_id || name);
 
-    if (opts.preview) {
+    if (!rows.length) {
+      const onDish = await db.prepare(
+        'SELECT DISTINCT i.name FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY i.name'
+      ).all(dishId);
       return {
-        description: `Remove ${ingredientName} from "${dishName}"`,
-        message: `I'll remove "${ingredientName}" from "${dishName}".`,
+        success: false,
+        message: `"${name || input.ingredient_id}" is not on "${dishName}". Its ingredients are listed below; use the exact name.`,
+        ingredients_on_dish: onDish.map(r => r.name),
       };
     }
 
-    const result = await db.prepare('DELETE FROM dish_ingredients WHERE dish_id = ? AND ingredient_id = ?').run(dishId, ingredientId);
-    if (result.changes === 0) {
-      return { success: false, message: `"${ingredientName}" is not on "${dishName}".` };
+    if (rows.length > 1) {
+      const all = rows;
+      if (typeof input.prep_note === 'string') {
+        rows = rows.filter(r => (r.prep_note || '').trim().toLowerCase() === input.prep_note.trim().toLowerCase());
+      }
+      if (rows.length > 1 && typeof input.quantity === 'number') rows = rows.filter(r => r.quantity === input.quantity);
+      if (rows.length !== 1) {
+        return {
+          success: false,
+          message: `"${dishName}" lists ${all[0].name} ${all.length} times. Nothing was removed: pass prep_note or quantity to pick the row.`,
+          rows: all.map(r => ({ quantity: r.quantity, unit: r.unit, prep_note: r.prep_note })),
+        };
+      }
     }
 
-    // Re-run allergen detection
-    const { updateDishAllergens } = require('../allergenDetector');
-    await updateDishAllergens(dishId);
+    const target = rows[0];
+    if (opts.preview) {
+      return { description: `Remove ${target.name} from "${dishName}"`, message: `I'll remove "${target.name}" from "${dishName}".` };
+    }
 
+    await db.transaction(async (tx) => {
+      await tx.prepare('DELETE FROM dish_ingredients WHERE id = ?').run(target.id);
+      const { updateDishAllergens } = require('../allergenDetector');
+      await updateDishAllergens(dishId, tx);
+    });
     if (opts.broadcast) opts.broadcast('dish_updated', { id: dishId });
 
-    return { success: true, message: `Removed "${ingredientName}" from "${dishName}".`, entityType: 'dish', entityId: dishId };
+    const what = [target.quantity ? `${target.quantity} ${target.unit}` : '', target.name, target.prep_note ? `(${target.prep_note})` : '']
+      .filter(Boolean).join(' ');
+    return { success: true, message: `Removed ${what} from "${dishName}".`, entityType: 'dish', entityId: dishId };
   },
 
   async add_direction_to_dish(input, opts) {
@@ -3328,6 +3373,15 @@ function validateRecipe(input) {
   } catch (err) {
     return { error: err.message };
   }
+}
+
+/** Up to 5 existing ingredients whose names contain, or are contained in, `name`. */
+async function findSimilarIngredients(db, name) {
+  const rows = await db.prepare(`
+    SELECT id, name FROM ingredients
+    WHERE name ILIKE ? OR ? ILIKE '%' || name || '%'
+    ORDER BY LENGTH(name), name LIMIT 5`).all(`%${name}%`, name);
+  return rows.map(r => ({ id: r.id, name: r.name }));
 }
 
 async function resolveDish(db, input) {

@@ -316,6 +316,53 @@ describe('MCP endpoint', () => {
     expect(gone.deleted_at).not.toBeNull();
   });
 
+  test('add/remove_ingredient_to_dish match exact names and handle repeated rows', async () => {
+    await db.prepare("INSERT INTO ingredients (name) VALUES ('Connector Salted Butter') ON CONFLICT DO NOTHING").run();
+    const dish = dataOf(await callTool(token, 'create_dish', {
+      name: 'Connector Hollandaise',
+      ingredients: [{ section: 'Base' }, { name: 'Connector Egg Yolk', quantity: 4, unit: 'each' }],
+    }));
+    const id = dish.dish_id;
+    const rowsOf = () => db.prepare(
+      'SELECT i.name, di.quantity, di.prep_note, di.sort_order FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY di.sort_order'
+    ).all(id);
+
+    // "Connector Salt" must not silently become "Connector Salted Butter".
+    const similar = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'Connector Salt', quantity: 2, unit: 'g' });
+    expect(similar.isError).toBe(true);
+    expect(dataOf(similar).similar_ingredients.map(s => s.name)).toContain('Connector Salted Butter');
+    expect(await rowsOf()).toHaveLength(1);
+
+    const salt = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'Connector Salt', quantity: 2, unit: 'g', create_new: true });
+    expect(salt.isError).toBe(false);
+    expect(dataOf(salt).new_ingredient).toBe(true);
+
+    // Exact match ignores case; the same ingredient can be added twice.
+    for (const prep_note of ['clarified', 'to finish']) {
+      const res = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'connector salted butter', quantity: 50, unit: 'g', prep_note });
+      expect(res.isError).toBe(false);
+    }
+    expect((await rowsOf()).map(r => [r.name, r.prep_note, r.sort_order])).toEqual([
+      ['Connector Egg Yolk', '', 1],
+      ['Connector Salt', '', 2],
+      ['Connector Salted Butter', 'clarified', 3],
+      ['Connector Salted Butter', 'to finish', 4],
+    ]);
+
+    // Ambiguous remove lists the rows and removes nothing; prep_note picks one.
+    const ambiguous = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted Butter' });
+    expect(ambiguous.isError).toBe(true);
+    expect(dataOf(ambiguous).rows).toHaveLength(2);
+    const removed = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted Butter', prep_note: 'to finish' });
+    expect(removed.isError).toBe(false);
+    expect((await rowsOf()).map(r => r.prep_note)).toEqual(['', '', 'clarified']);
+
+    // A partial name is not on the dish; the real names come back.
+    const partial = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted' });
+    expect(partial.isError).toBe(true);
+    expect(dataOf(partial).ingredients_on_dish).toContain('Connector Salted Butter');
+  });
+
   test('create_dish rejects a bad recipe without saving anything', async () => {
     const before = (await db.prepare('SELECT COUNT(*) AS n FROM dishes').get()).n;
     const bad = [
