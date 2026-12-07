@@ -256,6 +256,129 @@ describe('MCP endpoint', () => {
     expect(steps).toEqual([{ type: 'section', text: 'Base' }, { type: 'step', text: 'Simmer rice in stock for 90 minutes.' }]);
   });
 
+  test('create_dish saves a whole recipe in one call', async () => {
+    await db.prepare("INSERT INTO ingredients (name, unit_cost) VALUES ('Shallot', 0.004) ON CONFLICT DO NOTHING").run();
+    broadcasts.length = 0;
+    const res = await callTool(token, 'create_dish', {
+      name: 'Connector Beurre Blanc',
+      category: 'sauce',
+      batch_yield: 8,
+      suggested_price: 4.5,
+      ingredients: [
+        { section: 'Reduction' },
+        { name: 'shallot', quantity: 50, unit: 'g', prep_note: 'finely diced' },
+        { name: 'Connector White Wine', quantity: 200, unit: 'ml' },
+        { section: 'To finish' },
+        { name: 'Connector Butter', quantity: 250, unit: 'g', prep_note: 'cold, cubed' },
+        { name: 'connector butter', quantity: 10, unit: 'g', prep_note: 'to gloss' },
+      ],
+      directions: [
+        { type: 'section', text: 'Reduction' },
+        { text: 'Reduce wine and shallot to a glaze.' },
+        { text: 'Whisk in the butter a cube at a time.' },
+      ],
+      tags: ['classic'],
+      allergens: ['sulphites'],
+    });
+    expect(res.isError).toBe(false);
+    const data = dataOf(res);
+    const id = data.dish_id;
+    expect(res.content[0].text).toContain('with 4 ingredients and 2 steps');
+    // Shallot already existed (matched regardless of case); the other two are new.
+    expect(data.new_ingredients).toEqual(['Connector White Wine', 'Connector Butter']);
+    expect(data.allergens).toEqual(expect.arrayContaining(['milk', 'sulphites']));
+
+    const dish = await db.prepare('SELECT category, batch_yield, suggested_price FROM dishes WHERE id = ?').get(id);
+    expect(dish).toEqual({ category: 'sauce', batch_yield: 8, suggested_price: 4.5 });
+
+    // Repeated ingredient is kept as two rows, in order, under its sections.
+    const rows = await db.prepare(
+      'SELECT i.name, di.quantity, di.unit, di.prep_note, di.sort_order FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY di.sort_order'
+    ).all(id);
+    expect(rows.map(r => [r.name, r.quantity, r.prep_note, r.sort_order])).toEqual([
+      ['Shallot', 50, 'finely diced', 1],
+      ['Connector White Wine', 200, '', 2],
+      ['Connector Butter', 250, 'cold, cubed', 4],
+      ['Connector Butter', 10, 'to gloss', 5],
+    ]);
+    const sections = await db.prepare('SELECT label, sort_order FROM dish_section_headers WHERE dish_id = ? ORDER BY sort_order').all(id);
+    expect(sections).toEqual([{ label: 'Reduction', sort_order: 0 }, { label: 'To finish', sort_order: 3 }]);
+
+    const steps = await db.prepare('SELECT type, text FROM dish_directions WHERE dish_id = ? ORDER BY sort_order').all(id);
+    expect(steps.map(s => s.type)).toEqual(['section', 'step', 'step']);
+    const manual = await db.prepare("SELECT allergen FROM dish_allergens WHERE dish_id = ? AND source = 'manual'").all(id);
+    expect(manual).toEqual([{ allergen: 'sulphites' }]);
+    expect(broadcasts.map(b => b.type)).toEqual(expect.arrayContaining(['dish_created', 'ingredient_created']));
+
+    // Undo removes the dish.
+    await callTool(token, 'undo_change', { undo_id: data.undo_id });
+    const gone = await db.prepare('SELECT deleted_at FROM dishes WHERE id = ?').get(id);
+    expect(gone.deleted_at).not.toBeNull();
+  });
+
+  test('add/remove_ingredient_to_dish match exact names and handle repeated rows', async () => {
+    await db.prepare("INSERT INTO ingredients (name) VALUES ('Connector Salted Butter') ON CONFLICT DO NOTHING").run();
+    const dish = dataOf(await callTool(token, 'create_dish', {
+      name: 'Connector Hollandaise',
+      ingredients: [{ section: 'Base' }, { name: 'Connector Egg Yolk', quantity: 4, unit: 'each' }],
+    }));
+    const id = dish.dish_id;
+    const rowsOf = () => db.prepare(
+      'SELECT i.name, di.quantity, di.prep_note, di.sort_order FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY di.sort_order'
+    ).all(id);
+
+    // "Connector Salt" must not silently become "Connector Salted Butter".
+    const similar = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'Connector Salt', quantity: 2, unit: 'g' });
+    expect(similar.isError).toBe(true);
+    expect(dataOf(similar).similar_ingredients.map(s => s.name)).toContain('Connector Salted Butter');
+    expect(await rowsOf()).toHaveLength(1);
+
+    const salt = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'Connector Salt', quantity: 2, unit: 'g', create_new: true });
+    expect(salt.isError).toBe(false);
+    expect(dataOf(salt).new_ingredient).toBe(true);
+
+    // Exact match ignores case; the same ingredient can be added twice.
+    for (const prep_note of ['clarified', 'to finish']) {
+      const res = await callTool(token, 'add_ingredient_to_dish', { dish_id: id, ingredient_name: 'connector salted butter', quantity: 50, unit: 'g', prep_note });
+      expect(res.isError).toBe(false);
+    }
+    expect((await rowsOf()).map(r => [r.name, r.prep_note, r.sort_order])).toEqual([
+      ['Connector Egg Yolk', '', 1],
+      ['Connector Salt', '', 2],
+      ['Connector Salted Butter', 'clarified', 3],
+      ['Connector Salted Butter', 'to finish', 4],
+    ]);
+
+    // Ambiguous remove lists the rows and removes nothing; prep_note picks one.
+    const ambiguous = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted Butter' });
+    expect(ambiguous.isError).toBe(true);
+    expect(dataOf(ambiguous).rows).toHaveLength(2);
+    const removed = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted Butter', prep_note: 'to finish' });
+    expect(removed.isError).toBe(false);
+    expect((await rowsOf()).map(r => r.prep_note)).toEqual(['', '', 'clarified']);
+
+    // A partial name is not on the dish; the real names come back.
+    const partial = await callTool(token, 'remove_ingredient_from_dish', { dish_id: id, ingredient_name: 'Connector Salted' });
+    expect(partial.isError).toBe(true);
+    expect(dataOf(partial).ingredients_on_dish).toContain('Connector Salted Butter');
+  });
+
+  test('create_dish rejects a bad recipe without saving anything', async () => {
+    const before = (await db.prepare('SELECT COUNT(*) AS n FROM dishes').get()).n;
+    const bad = [
+      { name: 'Bad Category', category: 'mise en place' },
+      { name: 'Bad Yield', batch_yield: 0 },
+      { name: 'Bad Row', ingredients: [{ quantity: 5 }] },
+      { name: 'Bad Qty', ingredients: [{ name: 'salt', quantity: -1 }] },
+      { name: 'Bad Allergen', allergens: ['shellfish'] },
+    ];
+    for (const args of bad) {
+      const res = await callTool(token, 'create_dish', args);
+      expect(res.isError).toBe(true);
+    }
+    expect((await db.prepare('SELECT COUNT(*) AS n FROM dishes').get()).n).toBe(before);
+  });
+
   test("'today' is the kitchen's day from the timezone saved at sign-in", async () => {
     const tz = await db.prepare("SELECT value FROM settings WHERE key = 'kitchen_timezone'").get();
     expect(tz.value).toBe('America/New_York');
@@ -275,5 +398,237 @@ describe('MCP endpoint', () => {
 
   test('GET /mcp is not supported (stateless server)', async () => {
     await request(app).get('/mcp').set('Authorization', `Bearer ${token}`).expect(405);
+  });
+});
+
+// ─── Kitchen tools: recipes, prices, stock, allergens, menus, today ─────────
+
+describe('Kitchen tools over MCP', () => {
+  let token;
+  const ok = async (name, args) => {
+    const res = await callTool(token, name, args);
+    if (res.isError) throw new Error(`${name} failed: ${res.content[0].text}`);
+    return res;
+  };
+  const data = async (name, args) => dataOf(await ok(name, args));
+  const ingRows = (dishId) => db.prepare(
+    'SELECT i.name, di.quantity, di.unit, di.prep_note, di.sort_order FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id WHERE di.dish_id = ? ORDER BY di.sort_order'
+  ).all(dishId);
+  const ing = (name) => db.prepare('SELECT id, name, unit_cost, base_unit, in_stock FROM ingredients WHERE name = ?').get(name);
+
+  beforeAll(async () => { token = (await connect()).tokens.access_token; });
+
+  test('set_dish_ingredients replaces the list and undo puts it back', async () => {
+    const dish = await data('create_dish', {
+      name: 'Kitchen Gratin',
+      ingredients: [{ section: 'Base' }, { name: 'Kitchen Potato', quantity: 1000, unit: 'g' }, { name: 'Kitchen Cream', quantity: 300, unit: 'ml' }],
+    });
+    const before = await ingRows(dish.dish_id);
+
+    const res = await data('set_dish_ingredients', {
+      dish_id: dish.dish_id,
+      ingredients: [{ name: 'Kitchen Potato', quantity: 1200, unit: 'g', prep_note: 'sliced thin' }, { section: 'Finish' }, { name: 'Kitchen Gruyere', quantity: 150, unit: 'g' }],
+    });
+    expect(res.new_ingredients).toEqual(['Kitchen Gruyere']);
+    expect((await ingRows(dish.dish_id)).map(r => [r.name, r.quantity, r.sort_order])).toEqual([
+      ['Kitchen Potato', 1200, 0], ['Kitchen Gruyere', 150, 2],
+    ]);
+    expect(await db.prepare('SELECT label, sort_order FROM dish_section_headers WHERE dish_id = ?').all(dish.dish_id))
+      .toEqual([{ label: 'Finish', sort_order: 1 }]);
+
+    await ok('undo_change', { undo_id: res.undo_id });
+    expect(await ingRows(dish.dish_id)).toEqual(before);
+    expect(await db.prepare('SELECT label FROM dish_section_headers WHERE dish_id = ?').all(dish.dish_id)).toEqual([{ label: 'Base' }]);
+  });
+
+  test('update_dish_ingredient changes one row and can be undone', async () => {
+    const dish = await data('create_dish', {
+      name: 'Kitchen Beurre Noisette',
+      ingredients: [{ name: 'Kitchen Butter', quantity: 200, unit: 'g', prep_note: 'browned' }, { name: 'Kitchen Butter', quantity: 20, unit: 'g', prep_note: 'cold' }],
+    });
+    const ambiguous = await callTool(token, 'update_dish_ingredient', { dish_id: dish.dish_id, ingredient_name: 'kitchen butter', quantity: 25 });
+    expect(ambiguous.isError).toBe(true);
+
+    const res = await data('update_dish_ingredient', { dish_id: dish.dish_id, ingredient_name: 'kitchen butter', match_prep_note: 'cold', quantity: 25, prep_note: 'cold, cubed' });
+    expect((await ingRows(dish.dish_id)).map(r => [r.quantity, r.prep_note])).toEqual([[200, 'browned'], [25, 'cold, cubed']]);
+    await ok('undo_change', { undo_id: res.undo_id });
+    expect((await ingRows(dish.dish_id)).map(r => [r.quantity, r.prep_note])).toEqual([[200, 'browned'], [20, 'cold']]);
+  });
+
+  test('update_ingredient_costs converts invoice prices, reports unmatched lines and undoes', async () => {
+    await db.prepare("INSERT INTO ingredients (name, unit_cost, base_unit) VALUES ('Kitchen Flour', 0.0008, 'g'), ('Kitchen Milk', 0.0011, 'ml'), ('Kitchen Shallot Banana', 0, 'g') ON CONFLICT DO NOTHING").run();
+    const res = await data('update_ingredient_costs', {
+      items: [
+        { name: 'kitchen flour', price: 18, quantity: 16, unit: 'kg' },   // 1.125 / kg
+        { name: 'Kitchen Milk', price: 12, quantity: 2, unit: 'L' },      // 6 / L: 5x the old price
+        { name: 'Kitchen Shallot', price: 4, unit: 'kg' },                // no exact match
+      ],
+    });
+    expect((await ing('Kitchen Flour')).unit_cost).toBeCloseTo(18 / 16000, 8);
+    expect((await ing('Kitchen Milk')).unit_cost).toBeCloseTo(0.006, 8);
+    expect(res.updated).toHaveLength(2);
+    expect(res.check_these).toHaveLength(1);
+    expect(res.not_matched[0].similar_ingredients.map(s => s.name)).toContain('Kitchen Shallot Banana');
+    expect(await ing('Kitchen Shallot')).toBeUndefined();
+
+    await ok('undo_change', { undo_id: res.undo_id });
+    expect((await ing('Kitchen Flour')).unit_cost).toBeCloseTo(0.0008, 8);
+
+    const bad = await callTool(token, 'update_ingredient_costs', { items: [{ name: 'Kitchen Flour', price: 5, unit: 'sack' }] });
+    expect(bad.isError).toBe(true);
+
+    const created = await data('update_ingredient_costs', { items: [{ name: 'Kitchen Eggs', price: 5.4, quantity: 30, unit: 'each', category: 'dairy' }], create_missing: true });
+    expect(created.created).toHaveLength(1);
+    expect(await ing('Kitchen Eggs')).toMatchObject({ base_unit: 'each' });
+    expect((await ing('Kitchen Eggs')).unit_cost).toBeCloseTo(0.18, 8);
+  });
+
+  test('stock: tick items off the shopping list, clear, undo', async () => {
+    const dish = await data('create_dish', {
+      name: 'Kitchen Stock Soup',
+      ingredients: [{ name: 'Kitchen Onion', quantity: 500, unit: 'g' }, { name: 'Kitchen Celery', quantity: 200, unit: 'g' }],
+    });
+    const menu = await data('create_menu', { name: 'Kitchen Stock Menu' });
+    await ok('add_dish_to_menu', { menu_id: menu.entityId, dish_id: dish.dish_id });
+
+    const set = await data('set_ingredient_stock', { ingredients: [{ name: 'Kitchen Onion' }, { name: 'Nope Nothing' }], in_stock: true });
+    expect(set.changed).toEqual(['Kitchen Onion']);
+    expect(set.not_matched).toHaveLength(1);
+    expect((await ing('Kitchen Onion')).in_stock).toBe(1);
+
+    const list = (await ok('get_shopping_list', { menu_id: menu.entityId })).content[0].text;
+    expect(list).toMatch(/To buy \(1\):\n.*Kitchen Celery/);
+    expect(list).toMatch(/Already in stock \(1\):\n.*Kitchen Onion/);
+
+    const cleared = await data('clear_ingredient_stock', {});
+    expect((await ing('Kitchen Onion')).in_stock).toBe(0);
+    await ok('undo_change', { undo_id: cleared.undo_id });
+    expect((await ing('Kitchen Onion')).in_stock).toBe(1);
+  });
+
+  test('ingredient allergens flow to dishes; keywords re-check ingredients', async () => {
+    const dish = await data('create_dish', {
+      name: 'Kitchen Dressing',
+      ingredients: [{ name: 'Kitchen Gomasio', quantity: 50, unit: 'g' }, { name: 'Kitchen Butter Beans', quantity: 100, unit: 'g' }],
+    });
+    const dishAllergens = async () => (await db.prepare('SELECT allergen FROM dish_allergens WHERE dish_id = ? ORDER BY allergen').all(dish.dish_id)).map(r => r.allergen);
+    // Seed keyword "butter" → milk matches "Kitchen Butter Beans" (a false positive).
+    expect(await dishAllergens()).toEqual(['milk']);
+
+    // A new keyword flags existing ingredients and their dishes straight away.
+    const added = await data('add_allergen_keyword', { keyword: 'gomasio', allergen: 'sesame' });
+    expect(added.ingredients_gained).toEqual(['Kitchen Gomasio']);
+    expect(await dishAllergens()).toEqual(['milk', 'sesame']);
+
+    // Removing the false milk says which keyword will bring it back.
+    const fixed = await ok('set_ingredient_allergens', { ingredient_name: 'Kitchen Butter Beans', remove: ['milk'] });
+    expect(fixed.content[0].text).toContain('"butter" → milk');
+    expect(await dishAllergens()).toEqual(['sesame']);
+    await ok('undo_change', { undo_id: dataOf(fixed).undo_id });
+    expect(await dishAllergens()).toEqual(['milk', 'sesame']);
+
+    // Manual flag; removing the keyword drops only auto-detected allergens.
+    await ok('set_ingredient_allergens', { ingredient_name: 'Kitchen Gomasio', add: ['sesame'] });
+    const removed = await ok('remove_allergen_keyword', { keyword: 'gomasio' });
+    expect(removed.content[0].text).toContain('0 ingredients lost an allergen'); // sesame is now manual, so it stays
+    expect(await dishAllergens()).toEqual(['milk', 'sesame']);
+
+    const missing = await callTool(token, 'remove_allergen_keyword', { keyword: 'gomasio' });
+    expect(missing.isError).toBe(true);
+    const listed = await data('list_allergen_keywords', { allergen: 'milk', search: 'butt' });
+    expect(listed.keywords.milk).toContain('butter');
+  });
+
+  test('deleted dishes and menus can be listed and restored', async () => {
+    const dish = await data('create_dish', { name: 'Kitchen Lost Dish' });
+    await ok('delete_dish', { dish_id: dish.dish_id });
+    const listed = await data('list_deleted', {});
+    expect(listed.dishes.map(d => d.name)).toContain('Kitchen Lost Dish');
+    await ok('restore_deleted', { type: 'dish', id: dish.dish_id });
+    expect((await db.prepare('SELECT deleted_at FROM dishes WHERE id = ?').get(dish.dish_id)).deleted_at).toBeNull();
+    const again = await callTool(token, 'restore_deleted', { type: 'dish', id: dish.dish_id });
+    expect(again.isError).toBe(true);
+  });
+
+  test('courses: rename, reorder, delete; dishes reorder into a course', async () => {
+    const menu = await data('create_menu', { name: 'Kitchen Tasting', service_style: 'coursed' });
+    for (const name of ['Snacks', 'Mains', 'Dessert']) await ok('add_course_to_menu', { menu_id: menu.entityId, name });
+    const courses = await db.prepare('SELECT id, name FROM menu_courses WHERE menu_id = ? ORDER BY sort_order, id').all(menu.entityId);
+    const [snacks, mains, dessert] = courses.map(c => c.id);
+
+    await ok('update_course', { course_id: mains, name: 'Main Course', notes: 'served family style' });
+    expect(await db.prepare('SELECT name, notes FROM menu_courses WHERE id = ?').get(mains)).toEqual({ name: 'Main Course', notes: 'served family style' });
+
+    const partial = await callTool(token, 'reorder_courses', { menu_id: menu.entityId, course_ids: [dessert, snacks] });
+    expect(partial.isError).toBe(true);
+    await ok('reorder_courses', { menu_id: menu.entityId, course_ids: [dessert, snacks, mains] });
+    expect((await db.prepare('SELECT id FROM menu_courses WHERE menu_id = ? ORDER BY sort_order').all(menu.entityId)).map(c => c.id)).toEqual([dessert, snacks, mains]);
+
+    const a = await data('create_dish', { name: 'Kitchen Course A' });
+    const b = await data('create_dish', { name: 'Kitchen Course B' });
+    await ok('add_dish_to_menu', { menu_id: menu.entityId, dish_id: a.dish_id });
+    await ok('add_dish_to_menu', { menu_id: menu.entityId, dish_id: b.dish_id });
+    await ok('reorder_menu_dishes', { menu_id: menu.entityId, dish_ids: [b.dish_id, a.dish_id], course_id: snacks });
+    expect(await db.prepare('SELECT dish_id, course_id FROM menu_dishes WHERE menu_id = ? ORDER BY sort_order').all(menu.entityId))
+      .toEqual([{ dish_id: b.dish_id, course_id: snacks }, { dish_id: a.dish_id, course_id: snacks }]);
+    expect((await ok('lookup_menu', { menu_id: menu.entityId })).content[0].text).toContain(`course_id ${snacks}`);
+
+    await ok('delete_course', { menu_id: menu.entityId, course_id: snacks });
+    expect(await db.prepare('SELECT COUNT(*)::int AS n FROM menu_dishes WHERE menu_id = ? AND course_id IS NULL').get(menu.entityId)).toEqual({ n: 2 });
+    const wrongMenu = await callTool(token, 'update_course', { menu_name: 'Kitchen Stock Menu', course_id: mains, name: 'X' });
+    expect(wrongMenu.isError).toBe(true);
+  });
+
+  test('specials can be changed and deleted', async () => {
+    const dish = await data('create_dish', { name: 'Kitchen Special Dish' });
+    await ok('create_special', { dish_id: dish.dish_id, notes: 'first' });
+    const special = await db.prepare('SELECT id FROM weekly_specials WHERE dish_id = ?').get(dish.dish_id);
+    await ok('update_special', { special_id: special.id, notes: 'with chips', is_active: false });
+    expect(await db.prepare('SELECT notes, is_active FROM weekly_specials WHERE id = ?').get(special.id)).toEqual({ notes: 'with chips', is_active: 0 });
+    expect((await callTool(token, 'update_special', { special_id: special.id, week_start: '7 Dec' })).isError).toBe(true);
+    await ok('delete_special', { special_id: special.id });
+    expect((await callTool(token, 'delete_special', { special_id: special.id })).isError).toBe(true);
+  });
+
+  test('today: phases, tasks scheduled into them, service notes', async () => {
+    const date = '2031-03-14';
+    await ok('update_day_phases', { phases: [
+      { id: 'prep', name: 'Prep', start: '10:00', end: '16:00' },
+      { id: 'service', name: 'Service', start: '17:00', end: '22:00' },
+    ] });
+    const bad = await callTool(token, 'create_task', { title: 'Kitchen nowhere', due_date: date, day_phase: 'admin' });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toContain('prep (Prep)');
+
+    await ok('create_task', { title: 'Kitchen pick herbs', due_date: date, day_phase: 'prep', description: 'chervil, tarragon' });
+    const t = await data('create_task', { title: 'Kitchen check walk-in', due_date: date });
+    await ok('update_task', { task_id: t.entityId, day_phase: 'service' });
+    await ok('add_service_note', { date, shift: 'pm', title: 'VIP', content: 'Table 4 anniversary' });
+
+    const day = await data('get_today', { date });
+    expect(day.phases.map(p => [p.id, p.tasks.map(x => x.title)])).toEqual([
+      ['prep', ['Kitchen pick herbs']], ['service', ['Kitchen check walk-in']],
+    ]);
+    expect(day.service_notes.map(n => n.title)).toEqual(['VIP']);
+    expect((await callTool(token, 'update_day_phases', { phases: [{ id: 'x', name: 'X', start: '9am', end: '10:00' }] })).isError).toBe(true);
+  });
+
+  test('names that match several records are not guessed', async () => {
+    await data('create_dish', { name: 'Kitchen Twin Soup One' });
+    await data('create_dish', { name: 'Kitchen Twin Soup Two' });
+    const res = await callTool(token, 'toggle_favorite', { dish_name: 'Kitchen Twin Soup' });
+    expect(res.isError).toBe(true);
+    const exact = await callTool(token, 'toggle_favorite', { dish_name: 'kitchen twin soup two' });
+    expect(exact.isError).toBe(false);
+  });
+
+  test('prompts are offered and filled in', async () => {
+    const list = (await rpc(token, 'prompts/list')).result.prompts.map(p => p.name);
+    expect(list).toEqual(expect.arrayContaining(['enter_chef_sheet', 'update_prices_from_invoice', 'stock_check', 'plan_prep', 'cost_menu', 'allergen_check']));
+    const got = (await rpc(token, 'prompts/get', { name: 'allergen_check', arguments: { menu: 'Friday Tasting', allergies: '1 sesame' } })).result;
+    expect(got.messages[0].content.text).toContain('Friday Tasting');
+    expect(got.messages[0].content.text).toContain('1 sesame');
+    const missing = await rpc(token, 'prompts/get', { name: 'cost_menu', arguments: {} });
+    expect(missing.error).toBeDefined();
   });
 });

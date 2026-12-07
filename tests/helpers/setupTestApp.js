@@ -56,6 +56,7 @@ async function createTestApp() {
     '../../routes/oauth', '../../routes/mcp',
     '../../services/mcp/oauthStore', '../../services/mcp/mcpServer',
     '../../services/mcp/tools', '../../services/mcp/history',
+    '../../services/today', '../../services/dishSave',
   ];
   for (const mod of modulesToClear) {
     try { delete require.cache[require.resolve(mod)]; } catch {}
