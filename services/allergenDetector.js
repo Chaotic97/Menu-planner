@@ -30,8 +30,8 @@ async function detectAllergens(ingredientNames) {
  * Detect allergens for a single ingredient name.
  * Returns array of matched allergen strings.
  */
-async function detectAllergensForName(ingredientName) {
-  const db = await getDb();
+async function detectAllergensForName(ingredientName, dbx) {
+  const db = dbx || await getDb();
   const keywords = await db.prepare('SELECT keyword, allergen FROM allergen_keywords').all();
   const detected = new Set();
   const normalized = ingredientName.toLowerCase().trim();
@@ -50,14 +50,18 @@ async function detectAllergensForName(ingredientName) {
  * Update auto-detected allergens for a single ingredient.
  * Clears previous auto entries and re-detects from ingredient name.
  * Preserves manual overrides.
+ *
+ * `dbx` is an optional executor. Callers running inside db.transaction() MUST
+ * pass their `tx`: the pool uses a different connection, which cannot see the
+ * transaction's uncommitted rows and would silently detect nothing.
  */
-async function updateIngredientAllergens(ingredientId) {
-  const db = await getDb();
+async function updateIngredientAllergens(ingredientId, dbx) {
+  const db = dbx || await getDb();
 
   const ingredient = await db.prepare('SELECT name FROM ingredients WHERE id = ?').get(ingredientId);
   if (!ingredient) return [];
 
-  const detected = await detectAllergensForName(ingredient.name);
+  const detected = await detectAllergensForName(ingredient.name, db);
 
   // Remove old auto-detected allergens (keep manual overrides)
   await db.prepare("DELETE FROM ingredient_allergens WHERE ingredient_id = ? AND source = 'auto'").run(ingredientId);
@@ -74,9 +78,10 @@ async function updateIngredientAllergens(ingredientId) {
  * Update ingredient-level allergens for all ingredients in a dish.
  * Called when a dish is created/updated with new ingredients.
  * Also maintains backward-compat dish_allergens (auto) entries.
+ * Pass `dbx` (the tx) when calling from inside a transaction — see above.
  */
-async function updateDishAllergens(dishId) {
-  const db = await getDb();
+async function updateDishAllergens(dishId, dbx) {
+  const db = dbx || await getDb();
 
   // Get all ingredients for this dish
   const ingredients = await db.prepare(`
@@ -87,7 +92,7 @@ async function updateDishAllergens(dishId) {
 
   // Update ingredient_allergens for each ingredient
   for (const ing of ingredients) {
-    await updateIngredientAllergens(ing.id);
+    await updateIngredientAllergens(ing.id, db);
   }
 
   // Also update dish_allergens auto entries for backward compat

@@ -57,7 +57,7 @@ router.get('/', asyncHandler(async (req, res) => {
     params.push(category);
   }
   if (search) {
-    conditions.push('(name LIKE ? OR description LIKE ?)');
+    conditions.push('(name ILIKE ? OR description ILIKE ?)');
     params.push(`%${search}%`, `%${search}%`);
   }
   if (favorite === '1') {
@@ -208,7 +208,7 @@ router.post('/', asyncHandler(async (req, res) => {
     }
   }
 
-  await db.transaction(async (tx) => {
+  const dishId = await db.transaction(async (tx) => {
     const result = await tx.prepare(`
       INSERT INTO dishes (name, description, category, chefs_notes, service_notes, suggested_price, manual_costs, batch_yield, is_temporary)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -234,12 +234,16 @@ router.post('/', asyncHandler(async (req, res) => {
     // Save service directions
     await saveDishServiceDirections(tx, dishId, service_directions);
 
-    // Detect allergens
-    await updateDishAllergens(dishId);
+    // Detect allergens (on the tx — the pool can't see these uncommitted rows)
+    await updateDishAllergens(dishId, tx);
 
-    req.broadcast('dish_created', { id: dishId }, req.headers['x-client-id']);
-    res.status(201).json({ id: dishId });
+    return dishId;
   });
+
+  // Only announce once the transaction has committed, so clients that
+  // re-fetch on the broadcast/response always see the new dish.
+  req.broadcast('dish_created', { id: dishId }, req.headers['x-client-id']);
+  res.status(201).json({ id: dishId });
 }));
 
 // POST /api/dishes/:id/duplicate - Duplicate a dish
@@ -248,7 +252,7 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
   const source = await db.prepare('SELECT * FROM dishes WHERE id = ? AND deleted_at IS NULL').get(req.params.id);
   if (!source) return res.status(404).json({ error: 'Dish not found' });
 
-  await db.transaction(async (tx) => {
+  const newId = await db.transaction(async (tx) => {
     const result = await tx.prepare(`
       INSERT INTO dishes (name, description, category, chefs_notes, service_notes, suggested_price, manual_costs, batch_yield)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -328,7 +332,7 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
       await tx.prepare('INSERT INTO dish_service_directions (dish_id, type, text, sort_order) VALUES (?, ?, ?, ?)').run(newId, d.type, d.text, d.sort_order);
     }
 
-    await updateDishAllergens(newId);
+    await updateDishAllergens(newId, tx);
 
     // Copy dish-level manual allergen overrides
     const manualAllergens = await tx.prepare(
@@ -340,9 +344,11 @@ router.post('/:id/duplicate', asyncHandler(async (req, res) => {
       ).run(newId, a.allergen);
     }
 
-    req.broadcast('dish_created', { id: newId }, req.headers['x-client-id']);
-    res.status(201).json({ id: newId });
+    return newId;
   });
+
+  req.broadcast('dish_created', { id: newId }, req.headers['x-client-id']);
+  res.status(201).json({ id: newId });
 }));
 
 // POST /api/dishes/import-url - Import recipe from URL
@@ -492,8 +498,8 @@ router.put('/:id', asyncHandler(async (req, res) => {
       await tx.prepare('DELETE FROM dish_section_headers WHERE dish_id = ?').run(req.params.id);
       await saveIngredients(tx, req.params.id, ingredients);
 
-      // Re-detect allergens
-      await updateDishAllergens(req.params.id);
+      // Re-detect allergens (on the tx so it sees the replaced ingredient list)
+      await updateDishAllergens(req.params.id, tx);
     }
 
     // Update tags if provided
@@ -649,23 +655,10 @@ async function saveIngredients(db, dishId, ingredients) {
     }
   }
 
-  // Deduplicate real ingredients by name (case-insensitive).
-  // Same name + same unit → sum quantities; different unit → keep first occurrence.
-  const seen = new Map();
+  // Every row is kept as entered. A recipe can list the same ingredient more
+  // than once (butter in the sauce, butter to finish), each with its own
+  // quantity, unit, prep note and place in the list.
   for (const ing of realItems) {
-    const key = ing.name.trim().toLowerCase();
-    if (seen.has(key)) {
-      const existing = seen.get(key);
-      if (existing.unit === (ing.unit || 'each')) {
-        existing.quantity = Math.round(((existing.quantity || 0) + (ing.quantity || 0)) * 1000) / 1000;
-      }
-      // Different unit: keep first occurrence (preserves its sort_order)
-    } else {
-      seen.set(key, { ...ing });
-    }
-  }
-
-  for (const ing of seen.values()) {
     await db.prepare('INSERT INTO ingredients (name) VALUES (?) ON CONFLICT DO NOTHING').run(ing.name);
     const row = await db.prepare('SELECT id FROM ingredients WHERE name = ?').get(ing.name);
     if (row) {

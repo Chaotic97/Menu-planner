@@ -48,7 +48,7 @@ function getSessionSecret() {
 }
 
 // Session middleware — persists to disk so logins survive server restarts
-app.use(session({
+const sessionMiddleware = session({
   store: new FileStore({
     path: sessionsDir,
     ttl: 7 * 24 * 60 * 60, // 7 days in seconds
@@ -64,7 +64,8 @@ app.use(session({
     sameSite: 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days in ms
   },
-}));
+});
+app.use(sessionMiddleware);
 
 // Security headers
 app.use((req, res, next) => {
@@ -72,6 +73,9 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   next();
 });
+
+// Kitchen-local date for this request (see services/clock.js)
+app.use(require('./services/clock').clientDateMiddleware);
 
 // Auth middleware (blocks unauthenticated API requests)
 app.use(authMiddleware);
@@ -138,7 +142,21 @@ function broadcast(type, payload, excludeClientId) {
   }
 }
 
-const wss = new WebSocketServer({ server });
+// The sync channel carries the same data as the authenticated API, so the
+// upgrade request must present a logged-in session cookie. (Previously any
+// client that could reach the server received every broadcast.)
+const wss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  sessionMiddleware(req, {}, () => {
+    if (!req.session || !req.session.authenticated) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  });
+});
 
 const MAX_WS_CLIENTS = 100;
 
@@ -197,8 +215,12 @@ async function start() {
 
   // Global error handler — catches unhandled errors from async routes
   app.use((err, req, res, _next) => {
-    console.error('Unhandled route error:', err);
     if (res.headersSent) return;
+    // PostgreSQL is strict where SQLite was lenient: a non-numeric id in the
+    // URL or a reference to a missing row is a bad request, not a server fault.
+    if (err.code === '22P02') return res.status(400).json({ error: 'Invalid value in request' });
+    if (err.code === '23503') return res.status(400).json({ error: 'Referenced record does not exist' });
+    console.error('Unhandled route error:', err);
     res.status(err.status || 500).json({
       error: process.env.NODE_ENV === 'production' ? 'Internal server error' : err.message,
     });

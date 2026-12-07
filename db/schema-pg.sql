@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
-INSERT INTO schema_version (version) VALUES (1);
+INSERT INTO schema_version (version) VALUES (3);
 
 -- ─── Core Tables ────────────────────────────────────────────────────────────
 
@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS ingredients (
                     'produce','dairy','meat','seafood',
                     'dry goods','spices','oils','other'
                 )),
-    g_per_ml    REAL DEFAULT NULL
+    g_per_ml    REAL DEFAULT NULL,
+    in_stock    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS dish_ingredients (
@@ -51,8 +52,7 @@ CREATE TABLE IF NOT EXISTS dish_ingredients (
     quantity        REAL NOT NULL DEFAULT 0,
     unit            TEXT NOT NULL DEFAULT 'g',
     prep_note       TEXT DEFAULT '',
-    sort_order      INTEGER DEFAULT 0,
-    UNIQUE(dish_id, ingredient_id)
+    sort_order      INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS allergen_keywords (

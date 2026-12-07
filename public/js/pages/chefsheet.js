@@ -4,6 +4,7 @@ import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { printSheet } from '../utils/printSheet.js';
 import { loadingHTML } from '../utils/loadingState.js';
+import { todayStr, parseLocalDate } from '../utils/dates.js';
 
 function statusBadge(status) {
   const colors = { pending: '#546e7a', parsed: '#2e7d32', confirmed: '#1565c0', failed: '#c62828' };
@@ -11,51 +12,21 @@ function statusBadge(status) {
   return `<span class="cs-status-badge" style="background: ${color}">${escapeHtml(status)}</span>`;
 }
 
+// One page of ruled paper. 24 lines at 8mm fits both Letter and A4.
 function buildPrintTemplate() {
-  const today = new Date().toISOString().slice(0, 10);
-  return `<!DOCTYPE html>
-<html><head><style>
-  @page { margin: 12mm; size: A4; }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    color: #1a1a1a;
-  }
-  .cs-print-header { text-align: center; margin-bottom: 6px; border-bottom: 3px solid #1a1a1a; padding-bottom: 6px; }
-  .cs-print-header h1 { font-size: 24px; letter-spacing: 2px; margin-bottom: 2px; }
-  .cs-print-header .cs-print-sub { font-size: 10px; color: #666; }
-  .cs-print-meta { display: flex; gap: 20px; margin-bottom: 6px; padding: 4px 0; border-bottom: 1px solid #ccc; }
-  .cs-print-meta-field { flex: 1; }
-  .cs-print-meta-field label { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: #666; display: block; margin-bottom: 1px; }
-  .cs-print-meta-field .cs-print-line { border-bottom: 1px solid #999; min-height: 18px; font-size: 13px; }
-  .cs-print-ruled-line { border-bottom: 1px solid #ddd; height: 26px; }
-  .cs-print-footer { text-align: center; font-size: 10px; color: #999; border-top: 1px solid #ccc; padding: 4px 0 0; margin-top: 4px; }
-</style></head><body>
-  <div class="cs-print-header">
-    <h1>CHEFSHEET</h1>
-    <div class="cs-print-sub">WRITE CLEARLY &bull; ONE ITEM PER LINE &bull; WE'LL SORT IT OUT</div>
-  </div>
-  <div class="cs-print-meta">
-    <div class="cs-print-meta-field">
-      <label>Date</label>
-      <div class="cs-print-line">${today}</div>
+  return `
+    <div class="ps-head">
+      <div class="ps-kind">Write clearly &middot; one item per line</div>
+      <div class="ps-title">ChefSheet</div>
     </div>
-    <div class="cs-print-meta-field">
-      <label>Shift</label>
-      <div class="cs-print-line"></div>
-    </div>
-    <div class="cs-print-meta-field">
-      <label>Chef</label>
-      <div class="cs-print-line"></div>
-    </div>
-  </div>
-
-  <div class="cs-print-ruled">
-    ${'<div class="cs-print-ruled-line"></div>'.repeat(22)}
-  </div>
-
-  <div class="cs-print-footer">PlateStack ChefSheet &bull; Scan with app to digitize</div>
-</body></html>`;
+    <table class="ps-fields"><tbody><tr>
+      <td><span class="ps-label">Date</span><div class="ps-field-line">${escapeHtml(todayStr())}</div></td>
+      <td><span class="ps-label">Shift</span><div class="ps-field-line"></div></td>
+      <td><span class="ps-label">Chef</span><div class="ps-field-line"></div></td>
+    </tr></tbody></table>
+    ${'<div class="ps-rule"></div>'.repeat(24)}
+    <div class="ps-foot">PlateStack ChefSheet &middot; photograph this page in the app to digitise it</div>
+  `;
 }
 
 export async function renderChefSheet(container) {
@@ -104,7 +75,7 @@ export async function renderChefSheet(container) {
 
   // Print template
   container.querySelector('#cs-print-card').addEventListener('click', () => {
-    printSheet(buildPrintTemplate());
+    printSheet({ title: 'ChefSheet', body: buildPrintTemplate() });
   });
 
   // Upload flow
@@ -161,7 +132,7 @@ async function loadHistory(container) {
     }
 
     listEl.innerHTML = sheets.map(s => {
-      const date = new Date(s.sheet_date).toLocaleDateString('en-US', {
+      const date = parseLocalDate(s.sheet_date).toLocaleDateString(undefined, {
         weekday: 'short', month: 'short', day: 'numeric',
       });
       return `

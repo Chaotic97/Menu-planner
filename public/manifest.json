@@ -4,8 +4,8 @@
   "description": "Chef-focused menu planner with allergen tracking, costing, and kitchen tools",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#2e7d32",
-  "theme_color": "#2e7d32",
+  "background_color": "#f4f2ec",
+  "theme_color": "#f4f2ec",
   "orientation": "portrait-primary",
   "icons": [
     {

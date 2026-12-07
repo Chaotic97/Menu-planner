@@ -123,7 +123,7 @@ function updateActiveNav(hash) {
   });
 
   // More menu — highlight "More" button when on a sub-page
-  const moreRoutes = ['/calendar', '/todos', '/specials', '/ingredients', '/service-notes', '/flavor-pairings', '/settings'];
+  const moreRoutes = ['/calendar', '/todos', '/specials', '/ingredients', '/service-notes', '/chefsheet', '/flavor-pairings', '/settings'];
   const moreBtn = document.getElementById('bottom-more-btn');
   if (moreBtn) {
     const onMorePage = moreRoutes.some(r => hash === `#${r}` || hash.startsWith(`#${r}/`));
@@ -166,10 +166,8 @@ async function router() {
 
   updateActiveNav(hash);
 
-  // Page-enter transition — retrigger the animation on every navigation.
-  appContent.classList.remove('page-enter');
-  void appContent.offsetWidth; // force reflow so the animation restarts
-  appContent.classList.add('page-enter');
+  // Each page starts at the top, not wherever the previous one was scrolled to.
+  window.scrollTo(0, 0);
 
   for (const route of routes) {
     const match = hash.match(route.pattern);
@@ -179,7 +177,8 @@ async function router() {
     }
   }
 
-  renderMenuList(appContent);
+  // Unknown route — go home rather than rendering an arbitrary list under the wrong URL.
+  window.location.replace('#/today');
 }
 
 // Dark mode

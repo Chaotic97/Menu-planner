@@ -237,6 +237,25 @@ describe('Menu cost calculations', () => {
     expect(res.body.total_food_cost).toBeGreaterThan(0);
     expect(res.body.menu_food_cost_percent).toBeDefined();
   });
+
+  test('food cost % is measured against price per cover x covers', async () => {
+    const dishRes = await agent.post('/api/dishes').send({
+      name: 'Covers Cost Dish',
+      category: 'main',
+      ingredients: [{ name: 'Covers Cost Rice', quantity: 1000, unit: 'g', unit_cost: 0.01 }],
+    });
+    const menu = await agent.post('/api/menus').send({ name: 'Covers Cost Menu', sell_price: 50, expected_covers: 10 }).expect(201);
+    await agent.post(`/api/menus/${menu.body.id}/dishes`).send({ dish_id: dishRes.body.id, servings: 10 });
+
+    // 10 servings x $10 = $100 of food against 10 covers x $50 = $500 taken
+    const res = await agent.get(`/api/menus/${menu.body.id}`).expect(200);
+    expect(res.body.total_food_cost).toBe(100);
+    expect(res.body.menu_revenue).toBe(500);
+    expect(res.body.menu_food_cost_percent).toBe(20);
+
+    const list = await agent.get('/api/menus').expect(200);
+    expect(list.body.find(m => m.id === menu.body.id).menu_food_cost_percent).toBe(20);
+  });
 });
 
 // ─── BATCH YIELD IN MENU CONTEXT ─────────────────────────────────────────────

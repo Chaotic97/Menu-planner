@@ -265,9 +265,67 @@ describe('Scaled shopping list', () => {
     expect(res.body.scale_factor).toBe(2);
   });
 
+  test('scales the per-dish breakdown and quantities held in other units', async () => {
+    const menu = await agent.post('/api/menus').send({ name: 'Scale Detail Menu', expected_covers: 10 }).expect(201);
+    const dish1 = await createDishWithIngredients('Scale Detail Dish 1', [
+      { name: 'Thyme SL', quantity: 600, unit: 'g' },
+    ]);
+    const dish2 = await createDishWithIngredients('Scale Detail Dish 2', [
+      { name: 'Thyme SL', quantity: 2, unit: 'bunch' },
+    ]);
+    await agent.post(`/api/menus/${menu.body.id}/dishes`).send({ dish_id: dish1, servings: 1 });
+    await agent.post(`/api/menus/${menu.body.id}/dishes`).send({ dish_id: dish2, servings: 1 });
+
+    const res = await agent.get(`/api/todos/menu/${menu.body.id}/scaled-shopping-list?covers=20`).expect(200);
+    const thyme = res.body.groups.flatMap(g => g.items).find(i => i.ingredient === 'Thyme SL');
+    expect(thyme.total_quantity).toBe(1.2);
+    expect(thyme.unit).toBe('kg');
+    expect(thyme.mixed_units).toEqual([expect.objectContaining({ quantity: 4, unit: 'bunch' })]);
+    expect(thyme.used_in).toEqual(['Scale Detail Dish 1 (1200 g)', 'Scale Detail Dish 2 (4 bunch)']);
+  });
+
   test('rejects invalid covers parameter', async () => {
     const menu = await agent.post('/api/menus').send({ name: 'Bad Scale' }).expect(201);
     await agent.get(`/api/todos/menu/${menu.body.id}/scaled-shopping-list?covers=0`).expect(400);
     await agent.get(`/api/todos/menu/${menu.body.id}/scaled-shopping-list?covers=abc`).expect(400);
+  });
+});
+
+// ─── IN-STOCK TICKS ─────────────────────────────────────────────────────────
+
+describe('Shopping list in-stock ticks', () => {
+  test('ticks carry onto the list and clear-stock unticks everything', async () => {
+    const dish = await createDishWithIngredients('Stock Dish', [
+      { name: 'Shallot ST', quantity: 100, unit: 'g' },
+      { name: 'Chive ST', quantity: 20, unit: 'g' },
+    ]);
+    const menuId = await createMenuWithDishes('Stock Menu', [{ dishId: dish, servings: 1 }]);
+
+    const find = (body, name) => body.groups.flatMap(g => g.items).find(i => i.ingredient === name);
+
+    let res = await agent.get(`/api/todos/menu/${menuId}/shopping-list`).expect(200);
+    const shallot = find(res.body, 'Shallot ST');
+    expect(shallot.in_stock).toBe(false);
+
+    await agent.put(`/api/ingredients/${shallot.ingredient_id}`).send({ in_stock: true }).expect(200);
+    res = await agent.get(`/api/todos/menu/${menuId}/shopping-list`).expect(200);
+    expect(find(res.body, 'Shallot ST').in_stock).toBe(true);
+    expect(find(res.body, 'Chive ST').in_stock).toBe(false);
+
+    const cleared = await agent.post('/api/ingredients/clear-stock').expect(200);
+    expect(cleared.body.cleared).toBe(1);
+    res = await agent.get(`/api/todos/menu/${menuId}/shopping-list`).expect(200);
+    expect(find(res.body, 'Shallot ST').in_stock).toBe(false);
+  });
+
+  test('rejects a tick that is not true or false', async () => {
+    const id = await createIngredient('Bad Tick ST', 0.01);
+    await agent.put(`/api/ingredients/${id}`).send({ in_stock: 'yes' }).expect(400);
+  });
+
+  test('rejects a category the database does not allow', async () => {
+    const id = await createIngredient('Bad Category ST', 0.01);
+    const res = await agent.put(`/api/ingredients/${id}`).send({ category: 'frozen' }).expect(400);
+    expect(res.body.error).toMatch(/Category/);
   });
 });

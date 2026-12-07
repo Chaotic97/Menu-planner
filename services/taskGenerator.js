@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDb } = require('../db/database');
+const { today } = require('./clock');
 const { generatePrepTasks } = require('./prepTaskGenerator');
 
 /**
@@ -253,11 +254,12 @@ async function getTasks(filters = {}) {
   }
 
   if (filters.overdue === '1' || filters.overdue === true) {
-    conditions.push('t.due_date < CURRENT_DATE AND t.completed = 0');
+    conditions.push('t.due_date < ? AND t.completed = 0');
+    params.push(today());
   }
 
   if (filters.search) {
-    conditions.push('t.title LIKE ?');
+    conditions.push('t.title ILIKE ?');
     params.push(`%${filters.search}%`);
   }
 

@@ -3,6 +3,7 @@ import { showToast } from './toast.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { toggleDrawer } from './chatDrawer.js';
 import { createMicButton } from '../utils/speechToText.js';
+import { todayStr } from '../utils/dates.js';
 
 // Routes where command bar should be hidden
 const HIDDEN_ROUTES = [
@@ -321,7 +322,7 @@ async function submitPlainTask(text, input, sendBtn) {
   input.disabled = true;
 
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayStr();
     await createTask({ title: text, due_date: today, type: 'custom', priority: 'medium' });
     input.value = '';
     showToast('Task added to today', 'success');

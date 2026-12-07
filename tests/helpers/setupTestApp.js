@@ -4,77 +4,8 @@ const express = require('express');
 const session = require('express-session');
 const { Pool } = require('pg');
 
-// Use the same wrapper classes from db/database.js
-// But we inline a simplified version for test isolation
-
-function convertPlaceholders(sql) {
-  let idx = 0;
-  return sql.replace(/\?/g, () => `$${++idx}`);
-}
-
-class StmtWrapper {
-  constructor(queryFn, sql) {
-    this._query = queryFn;
-    this._sql = convertPlaceholders(sql);
-    this._isInsert = /^\s*INSERT\s/i.test(sql);
-  }
-
-  async get(...params) {
-    const result = await this._query(this._sql, params);
-    return result.rows[0] || undefined;
-  }
-
-  async all(...params) {
-    const result = await this._query(this._sql, params);
-    return result.rows;
-  }
-
-  async run(...params) {
-    let sql = this._sql;
-    const needsReturning = this._isInsert &&
-      !/RETURNING/i.test(sql) &&
-      !/ON\s+CONFLICT/i.test(sql);
-    if (needsReturning) {
-      sql = sql.replace(/;?\s*$/, '') + ' RETURNING id';
-    }
-    const result = await this._query(sql, params);
-    return {
-      lastInsertRowid: needsReturning && result.rows.length ? result.rows[0].id : 0,
-      changes: result.rowCount,
-    };
-  }
-}
-
-class TxWrapper {
-  constructor(client) { this._client = client; }
-  prepare(sql) { return new StmtWrapper((s, p) => this._client.query(s, p), sql); }
-  async exec(sql) { await this._client.query(sql); }
-}
-
-class DbWrapper {
-  constructor(pool, schema) {
-    this._pool = pool;
-    this._schema = schema;
-  }
-  prepare(sql) { return new StmtWrapper((s, p) => this._pool.query(s, p), sql); }
-  async exec(sql) { await this._pool.query(sql); }
-  async transaction(fn) {
-    const client = await this._pool.connect();
-    try {
-      await client.query('BEGIN');
-      const tx = new TxWrapper(client);
-      const result = await fn(tx);
-      await client.query('COMMIT');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  }
-  cancelPendingSave() {}
-}
+// Use the real wrapper classes so tests exercise the same query layer as production.
+const { DbWrapper } = require('../../db/database');
 
 const TEST_DATABASE_URL = process.env.TEST_DATABASE_URL || 'postgresql://localhost:5432/platestack_test';
 const fs = require('fs');
@@ -84,14 +15,19 @@ async function createTestApp() {
   // Create a unique schema for this test suite to isolate parallel runs
   const schemaName = 'test_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 
-  const pool = new Pool({ connectionString: TEST_DATABASE_URL });
+  // Create the isolated schema (and citext, in public) on a throwaway pool.
+  const bootstrap = new Pool({ connectionString: TEST_DATABASE_URL, max: 1 });
+  try { await bootstrap.query('CREATE EXTENSION IF NOT EXISTS citext'); } catch {}
+  await bootstrap.query(`CREATE SCHEMA ${schemaName}`);
+  await bootstrap.end();
 
-  // Create isolated schema
-  await pool.query(`CREATE SCHEMA ${schemaName}`);
-  await pool.query(`SET search_path TO ${schemaName}`);
-
-  // Ensure citext extension exists (in public schema)
-  try { await pool.query('CREATE EXTENSION IF NOT EXISTS citext'); } catch {}
+  // search_path is a per-connection setting, so it must be applied to EVERY
+  // pooled connection (via startup options) — a one-off `SET` only affects
+  // whichever client happened to run it.
+  const pool = new Pool({
+    connectionString: TEST_DATABASE_URL,
+    options: `-c search_path=${schemaName},public`,
+  });
 
   // Run the PostgreSQL schema
   const schemaPath = path.join(__dirname, '..', '..', 'db', 'schema-pg.sql');
@@ -107,7 +43,7 @@ async function createTestApp() {
     await pool.query(seedSql);
   }
 
-  const wrapper = new DbWrapper(pool, schemaName);
+  const wrapper = new DbWrapper(pool);
 
   // Monkey-patch getDb
   const modulesToClear = [

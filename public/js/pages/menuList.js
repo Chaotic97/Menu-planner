@@ -5,10 +5,11 @@ import { createActionMenu } from '../components/actionMenu.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { capitalize } from '../data/allergens.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 function isEventPast(eventDate) {
   if (!eventDate) return false;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   return eventDate < today;
 }
 
@@ -187,7 +188,7 @@ export async function renderMenuList(container) {
             ${menu.service_style === 'coursed' ? '<span class="ml-style-badge ml-style-coursed">Coursed</span>' : '<span class="ml-style-badge ml-style-alacarte">&Agrave; la carte</span>'}
             ${menu.course_count ? `<span>${menu.course_count} ${menu.service_style === 'coursed' ? 'course' : 'section'}${menu.course_count !== 1 ? 's' : ''}, </span>` : ''}
             <span>${menu.dish_count} dish${menu.dish_count !== 1 ? 'es' : ''}</span>
-            ${menu.sell_price ? `<span> &middot; $${Number(menu.sell_price).toFixed(2)}</span>` : ''}
+            ${menu.sell_price ? `<span> &middot; $${Number(menu.sell_price).toFixed(2)}${menu.expected_covers ? ' a cover' : ''}</span>` : ''}
             ${menu.menu_food_cost_percent !== undefined && menu.menu_food_cost_percent !== null ? `
               <span> &middot; <span class="${menu.menu_food_cost_percent > 35 ? 'text-danger' : menu.menu_food_cost_percent > 30 ? 'text-warning' : 'text-success'}">${menu.menu_food_cost_percent}% food cost</span></span>
             ` : ''}
@@ -228,7 +229,7 @@ export async function renderMenuList(container) {
         </div>
         <div class="form-row">
           <div class="form-group">
-            <label for="menu-sell-price">Sell Price ($)</label>
+            <label for="menu-sell-price">Price per cover ($)</label>
             <input type="number" id="menu-sell-price" class="input" inputmode="decimal" step="0.01" min="0" placeholder="e.g., 120.00">
           </div>
           <div class="form-group">

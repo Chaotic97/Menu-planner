@@ -4,6 +4,7 @@ import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { createActionMenu } from '../components/actionMenu.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
 
 const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
 
@@ -41,7 +42,7 @@ function getPhaseIcon(phaseId) {
 export async function renderToday(container) {
   container.innerHTML = loadingHTML('Loading...');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayStr();
   let data;
   let phases;
   let menus = [];
@@ -329,8 +330,10 @@ export async function renderToday(container) {
           ${(data.progress?.total || 0) === 0
             ? emptyStateHTML({
                 icon: 'tasks',
-                title: 'Nothing scheduled today',
-                message: 'Generate a prep list from one of your menus to fill your day, or add a task manually.',
+                title: (data.overdue || []).length ? 'Nothing new for today' : 'Nothing scheduled today',
+                message: (data.overdue || []).length
+                  ? 'Only the overdue items above are waiting. Generate a prep list from a menu to plan the rest of the day.'
+                  : 'Generate a prep list from one of your menus to fill your day, or add a task manually.',
                 actionLabel: 'Generate a prep list',
                 actionId: 'ty-generate-empty',
               })

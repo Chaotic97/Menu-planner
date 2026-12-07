@@ -12,7 +12,7 @@ Chef-focused menu planning app: dishes with costed ingredients → menus → EU 
 |-------|-----------|----------------|
 | Backend | Node.js + Express 4 | **CommonJS only** (`require`/`module.exports`) |
 | Frontend | Vanilla JS | **ES modules only** (`import`/`export`), no bundler |
-| Database | PostgreSQL via pg (node-postgres) | Cloud SQL, async queries via Pool |
+| Database | PostgreSQL via pg (node-postgres) | Self-hosted on the app VM, async queries via Pool |
 | Real-time | WebSocket (ws) | Broadcasts on every CRUD mutation |
 | Auth | bcrypt + @simplewebauthn (server/browser) v13 | Password + passkey (WebAuthn) login |
 | AI (text) | Claude Haiku via @anthropic-ai/vertex-sdk | Function calling, context-aware command bar, GCP ADC auth |
@@ -68,10 +68,23 @@ tests/helpers/               — setupTestApp.js, auth.js
 - Use `db.transaction(async (tx) => { ... })` for multi-statement transactions.
 - SQL uses `$1, $2, ...` placeholders (auto-converted from `?` by `convertPlaceholders()`).
 - All `dishes` and `menus` queries must include `WHERE deleted_at IS NULL`.
-- `UNIQUE(dish_id, ingredient_id)` on `dish_ingredients` — duplicates throw.
-- Schema in `db/schema-pg.sql`. Migrations: keyed off `schema_version.version` in `db/database.js`.
+- A dish may list the same ingredient more than once (`dish_ingredients` has no unique constraint since schema v2) — never dedupe rows on save.
+- Schema in `db/schema-pg.sql` (always the latest version). To change an existing database, add an entry to `MIGRATIONS` in `db/database.js` **and** bump the version inserted by `schema-pg.sql`.
+
+### Dates ("today" is kitchen-local, never UTC)
+- Calendar days are `YYYY-MM-DD` strings in the kitchen's local time. **Never** derive one from `new Date().toISOString()` or SQL `CURRENT_DATE` — that is the UTC day, which is already tomorrow during evening service.
+- Frontend: `todayStr()`, `toLocalDateStr()`, `addDays()`, `parseLocalDate()` from `public/js/utils/dates.js`.
+- Backend: `today()`, `nowHHMM()`, `addDays()` from `services/clock.js` (reads the `X-Client-Date` / `X-Client-Time` headers that `api.js` sends on every request).
+- Date columns (`due_date`, `event_date`, `service_notes.date`, `week_start`) are `TEXT` — compare them to string params, not SQL date values.
+
+### PostgreSQL gotchas (SQLite-era habits that break)
+- Inside `db.transaction()`, every query must go through `tx` — including service helpers (`updateDishAllergens(id, tx)`). The pool is a different connection and cannot see uncommitted rows.
+- Send `res.json` / `req.broadcast` **after** the transaction resolves, not inside it.
+- Use `ILIKE` for user-facing search (`LIKE` is case-sensitive). Detect duplicates with `err.code === '23505'`, not by message text.
+- Tables without an `id` column are listed in `TABLES_WITHOUT_ID` in `db/database.js` — add new ones there.
 
 ### WebSocket
+- The upgrade request must carry an authenticated session (checked in `server.js`).
 - Server: `req.broadcast('event_type', payload, req.headers['x-client-id'])` on every mutation.
 - Client: `window.addEventListener('sync:event_type', handler)` — clean up on `hashchange`.
 - Event types: `dish_created/updated/deleted`, `menu_created/updated/deleted`, `task_created/updated/deleted`, `tasks_generated`, `tasks_batch_updated`, `ingredient_created/updated`, `ingredients_stock_cleared`, `service_note_created/updated/deleted`, `special_created/updated/deleted`
@@ -82,6 +95,9 @@ tests/helpers/               — setupTestApp.js, auth.js
 - **Directions vs chefs_notes**: Structured steps in `dish_directions` table. Legacy `chefs_notes` is fallback. Adding steps clears `chefs_notes` on save.
 - **Ingredient rows**: `GET /api/dishes/:id` returns mixed `row_type: 'ingredient'` and `row_type: 'section'` — filter before cost calcs.
 - **Batch yield**: `dishes.batch_yield` (REAL, default 1) = portions per batch. `cost_per_portion = total_cost / batch_yield`.
+- **Menu price is per cover**: `menus.sell_price` is the price per cover. Menu food cost % = `total_food_cost / (sell_price × expected_covers)` (covers default to 1) — see `menuRevenue()` in `routes/menus.js`.
+- **Ingredient costs**: stored per base unit (`unit_cost` per g / ml / each). The Ingredients page shows and accepts them per kg / per L and converts on save.
+- **Ingredient categories**: `INGREDIENT_CATEGORIES` in `public/js/data/units.js` must match the CHECK constraint in `schema-pg.sql` and `VALID_CATEGORIES` in `routes/ingredients.js`.
 - **Soft deletes**: Records with `deleted_at` older than 7 days are hard-deleted on startup.
 
 ### Session & Auth
@@ -129,8 +145,9 @@ celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, mustard, nuts, p
 `all` · `am` · `lunch` · `pm` · `prep`
 
 ## Deployment
-- **Domain**: platestack.app (GCE VM `platestack-vm` us-east1-b, PM2, nginx + HTTPS)
-- **Database**: Cloud SQL PostgreSQL 16 (`platestack-db`, us-east1)
+- **Domain**: platestack.app (GCE VM `platestack-vm` us-east1-b, **e2-micro free tier** + 1 GB swap, PM2, nginx + HTTPS)
+- **Database**: PostgreSQL 16 on the same VM (localhost only, tuned in `/etc/postgresql/16/main/conf.d/platestack.conf`). Moved off Cloud SQL on 2026-12-07.
+- **Backups**: `/usr/local/bin/platestack-backup` runs nightly at 04:15 UTC (cron, user `dylan`): `pg_dump` → `~/db-backups` (14 days) + `gs://platestack-prod-db-backups` (60-day lifecycle). Restore: `pg_restore --no-owner --role=platestack_app -d platestack < file.dump` as `postgres`.
 - **DNS**: Google Cloud DNS (`platestack-zone`)
 - **Deploy**: `git push` → SSH → `cd /opt/menu-planner && git pull && npm install && pm2 restart menu-planner`
 - **PM2**: Config in `ecosystem.config.js` (gitignored, contains secrets). Must start with `NODE_ENV=production`.

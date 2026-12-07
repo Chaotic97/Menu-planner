@@ -112,3 +112,12 @@ export function allCompatibleUnits(fromUnit, gPerMl) {
   const oppositeUnits = UNIT_GROUPS[oppositeKey].units;
   return [...sameCategory, ...oppositeUnits];
 }
+
+/** Readable units for large or tiny amounts: 8000 g -> 8 kg, 0.05 L -> 50 ml. */
+export function autoNormalize(qty, unit) {
+  if (unit === 'g' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'kg' };
+  if (unit === 'kg' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'g' };
+  if (unit === 'ml' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'L' };
+  if (unit === 'L' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'ml' };
+  return { qty: Math.round(qty * 100) / 100, unit };
+}

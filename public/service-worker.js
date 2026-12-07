@@ -1,4 +1,4 @@
-const CACHE_VERSION = 9;
+const CACHE_VERSION = 12;
 const CACHE_NAME = 'platestack-v' + CACHE_VERSION;
 const API_CACHE_NAME = 'platestack-api-v1';
 const STT_CACHE_NAME = 'platestack-stt-v1';
@@ -12,6 +12,12 @@ const PRECACHE_URLS = [
   '/icon-512.png',
   '/apple-touch-icon.png',
   '/manifest.json',
+  // Typefaces
+  '/fonts/fraunces-latin-wght-normal.woff2',
+  '/fonts/ibm-plex-sans-latin-400-normal.woff2',
+  '/fonts/ibm-plex-sans-latin-500-normal.woff2',
+  '/fonts/ibm-plex-sans-latin-600-normal.woff2',
+  '/fonts/ibm-plex-mono-latin-500-normal.woff2',
   // JS app shell
   '/js/app.js',
   '/js/api.js',
@@ -51,6 +57,7 @@ const PRECACHE_URLS = [
   '/js/pages/today.js',
   '/js/pages/todoView.js',
   // Utils
+  '/js/utils/dates.js',
   '/js/utils/escapeHtml.js',
   '/js/utils/loadingState.js',
   '/js/utils/markdown.js',

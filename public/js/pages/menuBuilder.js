@@ -7,9 +7,13 @@ import { createActionMenu } from '../components/actionMenu.js';
 import { makeCollapsible, collapsibleHeader } from '../components/collapsible.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { ALLERGEN_LIST, CATEGORY_ORDER, capitalize } from '../data/allergens.js';
-import { printSheet } from '../utils/printSheet.js';
+import { autoNormalize } from '../utils/unitConversion.js';
+import { printSheet, sheetHead, sheetChips, sheetSteps, sheetSubstitutions, shoppingTable, shoppingQty } from '../utils/printSheet.js';
 import { loadingHTML } from '../utils/loadingState.js';
 import { openDrawerWithPrompt } from '../components/chatDrawer.js';
+import { todayStr, toLocalDateStr } from '../utils/dates.js';
+
+const GRIP_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3" r="1.3"/><circle cx="11" cy="3" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="13" r="1.3"/><circle cx="11" cy="13" r="1.3"/></svg>';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
@@ -17,7 +21,7 @@ const DAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 function isHouseMenu(menu) { return menu.menu_type === 'standard'; }
 function isEventPast(eventDate) {
   if (!eventDate) return false;
-  return eventDate < new Date().toISOString().slice(0, 10);
+  return eventDate < todayStr();
 }
 function formatEventDate(dateStr) {
   if (!dateStr) return '';
@@ -30,7 +34,7 @@ function getNextMonday() {
   const day = d.getDay();
   const diff = day === 0 ? 1 : 8 - day;
   d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
+  return toLocalDateStr(d);
 }
 
 function formatWeekLabel(mondayStr) {
@@ -135,13 +139,7 @@ function buildMenuBuilderHTML(menu, state) {
       </div>
     </div>
 
-    ${!isHouse && menu.expected_covers ? `
-      <div class="mb-event-covers-bar">
-        <strong>${menu.expected_covers} covers</strong>
-        ${menu.sell_price ? `<span> &middot; $${Number(menu.sell_price).toFixed(2)}</span>` : ''}
-        ${menu.event_date ? `<span> &middot; ${escapeHtml(formatEventDate(menu.event_date))}</span>` : ''}
-      </div>
-    ` : ''}
+    ${renderMenuStats(menu, courses, styleLabel)}
 
     ${isHouse ? `
     <div class="mb-schedule-bar">
@@ -193,30 +191,7 @@ function buildMenuBuilderHTML(menu, state) {
       </div>
     </div>
 
-    ${menu.dishes.length ? `
-      ${(() => {
-        const totalBatches = menu.dishes.reduce((s, d) => s + d.servings, 0);
-        const totalPortions = menu.dishes.reduce((s, d) => s + (d.total_portions || d.servings), 0);
-        const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
-        const bl = menu.batch_label || 'batch';
-        const blPlural = bl + (bl.endsWith('s') ? '' : 'es');
-        return `<div class="mb-summary-bar">
-          <span>${menu.dishes.length} dish${menu.dishes.length !== 1 ? 'es' : ''}</span>
-          ${courses.length ? `<span>|</span><span>${courses.length} ${styleLabel.toLowerCase()}${courses.length !== 1 ? 's' : ''}</span>` : ''}
-          <span>|</span>
-          <span>Total ${escapeHtml(blPlural)}: ${totalBatches}${hasMultiPortion ? ` (${totalPortions} portions)` : ''}</span>
-          <span>|</span>
-          <span class="mb-batch-label-group">
-            <label for="mb-batch-label-input" class="mb-batch-label-label">Call it:</label>
-            <input type="text" id="mb-batch-label-input" class="input mb-batch-label-input" value="${escapeHtml(menu.batch_label || '')}" placeholder="batch" maxlength="30">
-          </span>
-          ${(menu.all_allergens || []).length ? `
-            <span>|</span>
-            <span>Allergens: ${renderAllergenBadges(menu.all_allergens, true)}</span>
-          ` : ''}
-        </div>`;
-      })()}
-    ` : ''}
+    ${renderMenuFootnotes(menu)}
 
     <!-- Courses / Sections -->
     <div class="mc-courses-container" id="mc-courses-container">
@@ -260,6 +235,56 @@ function buildMenuBuilderHTML(menu, state) {
   `;
 }
 
+// Covers, price, size and food cost of the menu, as one strip of figures.
+function renderMenuStats(menu, courses, styleLabel) {
+  const stats = [];
+  const money = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const stat = (label, value, note = '') =>
+    `<div class="mb-stat"><dt>${label}</dt><dd>${value}${note ? `<span class="mb-stat-note">${note}</span>` : ''}</dd></div>`;
+
+  if (menu.expected_covers) stats.push(stat('Covers', menu.expected_covers));
+  if (menu.sell_price) stats.push(stat(menu.expected_covers ? 'Price per cover' : 'Price', money(menu.sell_price)));
+
+  if (menu.dishes.length) {
+    const totalBatches = menu.dishes.reduce((s, d) => s + d.servings, 0);
+    const totalPortions = menu.dishes.reduce((s, d) => s + (d.total_portions || d.servings), 0);
+    const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
+    stats.push(stat('Dishes', menu.dishes.length,
+      courses.length ? `in ${courses.length} ${styleLabel.toLowerCase()}${courses.length !== 1 ? 's' : ''}` : ''));
+    stats.push(hasMultiPortion
+      ? stat(escapeHtml(capitalize(pluralLabel(menu.batch_label || 'batch'))), totalBatches, `${totalPortions} portions`)
+      : stat('Servings', totalBatches));
+
+    if (menu.total_food_cost > 0) {
+      const pct = menu.menu_food_cost_percent;
+      const pctClass = pct > 35 ? 'cost-badge-red' : pct > 30 ? 'cost-badge-yellow' : 'cost-badge-green';
+      const badge = pct !== undefined && pct !== null ? ` <span class="cost-badge ${pctClass}">${pct}%</span>` : '';
+      const perCover = menu.expected_covers ? `${money(menu.total_food_cost / menu.expected_covers)} a cover` : '';
+      stats.push(stat('Food cost', money(menu.total_food_cost) + badge, perCover));
+    } else {
+      stats.push(stat('Food cost', '<span class="mb-stat-empty">Not costed</span>'));
+    }
+  }
+
+  return stats.length ? `<dl class="mb-stats">${stats.join('')}</dl>` : '';
+}
+
+// Allergens across the menu, and what to call a batch when dishes are made in batches.
+function renderMenuFootnotes(menu) {
+  if (!menu.dishes.length) return '';
+  const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
+  const allergens = menu.all_allergens || [];
+  if (!hasMultiPortion && !allergens.length) return '';
+  return `<div class="mb-summary-bar">
+    ${allergens.length ? `<span class="mb-summary-allergens"><span class="mb-summary-label">Contains</span>${renderAllergenBadges(allergens, true)}</span>` : ''}
+    ${hasMultiPortion ? `
+      <span class="mb-batch-label-group">
+        <label for="mb-batch-label-input" class="mb-batch-label-label">Call a batch</label>
+        <input type="text" id="mb-batch-label-input" class="input mb-batch-label-input" value="${escapeHtml(menu.batch_label || '')}" placeholder="batch" maxlength="30">
+      </span>` : ''}
+  </div>`;
+}
+
 // ---- Event Setup Functions ----
 
 function setupServiceStyleToggle(container, menuId, ctx) {
@@ -285,19 +310,25 @@ function setupBatchLabelInput(container, menuId, ctx) {
   const input = container.querySelector('#mb-batch-label-input');
   if (!input) return;
   let debounce;
+  const save = async () => {
+    const val = input.value.trim();
+    if (val === (ctx.menu.batch_label || '')) return;
+    try {
+      await updateMenu(menuId, { batch_label: val });
+      ctx.menu = await getMenu(menuId);
+      ctx.render();
+    } catch (err) {
+      console.warn('Batch label update failed:', err);
+      showToast('Could not update label', 'error');
+    }
+  };
   input.addEventListener('input', () => {
     clearTimeout(debounce);
-    debounce = setTimeout(async () => {
-      const val = input.value.trim();
-      try {
-        await updateMenu(menuId, { batch_label: val });
-        ctx.menu = await getMenu(menuId);
-        ctx.render();
-      } catch (err) {
-        console.warn('Batch label update failed:', err);
-        showToast('Could not update label', 'error');
-      }
-    }, 600);
+    debounce = setTimeout(save, 900);
+  });
+  input.addEventListener('change', () => {
+    clearTimeout(debounce);
+    save();
   });
 }
 
@@ -321,7 +352,7 @@ function setupEditMenuModal(container, menuId, isHouse, ctx) {
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label for="edit-sell-price">Sell Price ($)</label>
+              <label for="edit-sell-price">Price per cover ($)</label>
               <input type="number" id="edit-sell-price" class="input" step="0.01" min="0" value="${menu.sell_price || ''}">
             </div>
             <div class="form-group">
@@ -465,7 +496,7 @@ function setupHeaderActions(container, menuId, isHouse, ctx) {
   container.querySelector('#add-dish-empty')?.addEventListener('click', () => showDishPicker(menuId, ctx));
 
   // Set back-navigation context when clicking dish name links
-  container.addEventListener('click', (e) => {
+  container.querySelector('#mc-courses-container')?.addEventListener('click', (e) => {
     const link = e.target.closest('.dish-name-link');
     if (link) sessionStorage.setItem('dishNav_backTo', `#/menus/${menuId}`);
   });
@@ -481,7 +512,8 @@ function setupHeaderActions(container, menuId, isHouse, ctx) {
   const mbOverflowSlot = container.querySelector('#mb-overflow-menu');
   if (mbOverflowSlot) {
     const overflowItems = [
-      { label: 'Print Kitchen Sheet', icon: '🖨', onClick: () => showKitchenPrint(menuId) },
+      { label: 'Print Service Sheet', icon: '🖨', onClick: () => showKitchenPrint(menuId, 'service') },
+      { label: 'Print Prep Sheet', icon: '🖨', onClick: () => showKitchenPrint(menuId, 'prep') },
       { label: 'Scale for Event', icon: '⚖', onClick: () => showScaleModal(menuId, ctx) },
       { label: 'Plan Tasks', icon: '✓', onClick: () => {
         const menuName = ctx.menu?.name || 'this';
@@ -598,7 +630,7 @@ function setupServingsControls(container, menuId, ctx) {
         try {
           await updateMenuDish(menuId, dishId, { servings: neededBatches });
           ctx.menu = await getMenu(menuId);
-          showToast(`${neededBatches} batch${neededBatches !== 1 ? 'es' : ''} = ${neededBatches * batchYield} portions`);
+          showToast(`${neededBatches} ${neededBatches !== 1 ? pluralLabel(ctx.menu.batch_label || 'batch') : (ctx.menu.batch_label || 'batch')} = ${neededBatches * batchYield} portions`);
           ctx.render();
         } catch (err) {
           console.warn('Update portions failed:', err);
@@ -812,13 +844,72 @@ function setupCourseManagement(container, menuId, courses, isCoursed, styleLabel
 }
 
 function setupDragDrop(container, menuId, ctx) {
-  // Dish drag and drop (within and between courses)
-  const dishRows = container.querySelectorAll('.mb-dish-row[draggable]');
+  const dishRows = container.querySelectorAll('.mb-dish-row');
+  const courseSections = container.querySelectorAll('.mc-course-section');
   let draggedId = null;
   let dragType = null; // 'dish' or 'course'
 
+  const clearMarks = () => {
+    container.querySelectorAll('.drag-over, .mc-drop-target').forEach(el => el.classList.remove('drag-over', 'mc-drop-target'));
+  };
+
+  // Put the dragged dish where `targetId` is, in that row's course.
+  async function moveDishTo(targetId, targetCourseId) {
+    if (!draggedId || String(draggedId) === String(targetId)) return;
+    const dishes = ctx.menu.dishes;
+    const fromIndex = dishes.findIndex(d => String(d.id) === String(draggedId));
+    const toIndex = dishes.findIndex(d => String(d.id) === String(targetId));
+    if (fromIndex === -1 || toIndex === -1) return;
+
+    const [moved] = dishes.splice(fromIndex, 1);
+    moved.course_id = targetCourseId ? parseInt(targetCourseId) : null;
+    dishes.splice(toIndex, 0, moved);
+
+    const order = dishes.map((d, i) => ({
+      dish_id: d.id,
+      sort_order: i,
+      course_id: d.course_id === undefined ? undefined : (d.course_id || null),
+    }));
+    try {
+      await reorderMenuDishes(menuId, order);
+      ctx.menu = await getMenu(menuId);
+      ctx.render();
+    } catch (err) {
+      console.warn('Reorder dishes failed:', err);
+      showToast('Failed to reorder', 'error');
+    }
+  }
+
+  // Drop the dragged dish at the end of a course (or into "unassigned").
+  async function moveDishToCourse(courseId) {
+    if (!draggedId) return;
+    const dish = ctx.menu.dishes.find(d => String(d.id) === String(draggedId));
+    if (!dish || String(dish.course_id || '') === String(courseId || '')) return;
+    try {
+      await updateMenuDish(menuId, draggedId, { course_id: courseId });
+      ctx.menu = await getMenu(menuId);
+      ctx.render();
+      showToast('Dish moved');
+    } catch (err) {
+      console.warn('Move dish failed:', err);
+      showToast('Failed to move dish', 'error');
+    }
+  }
+
+  // A row is draggable only while its handle is held, so the servings box and
+  // the note field inside it can still be clicked into and selected.
+  function armHandle(handle, draggableEl) {
+    if (!handle) return;
+    handle.addEventListener('mousedown', () => { draggableEl.draggable = true; });
+    handle.addEventListener('mouseup', () => { draggableEl.draggable = false; });
+  }
+
   dishRows.forEach(row => {
+    armHandle(row.querySelector('.drag-handle'), row);
+
     row.addEventListener('dragstart', (e) => {
+      if (e.target !== row) return;
+      e.stopPropagation();
       draggedId = row.dataset.dishId;
       dragType = 'dish';
       row.classList.add('dragging');
@@ -828,54 +919,34 @@ function setupDragDrop(container, menuId, ctx) {
 
     row.addEventListener('dragend', () => {
       row.classList.remove('dragging');
-      container.querySelectorAll('.drag-over, .mc-drop-target').forEach(r => r.classList.remove('drag-over', 'mc-drop-target'));
+      row.draggable = false;
+      clearMarks();
+      draggedId = null;
+      dragType = null;
     });
 
     row.addEventListener('dragover', (e) => {
+      if (dragType !== 'dish') return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      if (dragType === 'dish' && row.dataset.dishId !== draggedId) {
-        container.querySelectorAll('.drag-over').forEach(r => r.classList.remove('drag-over'));
+      if (row.dataset.dishId !== draggedId) {
+        container.querySelectorAll('.mb-dish-row.drag-over').forEach(r => r.classList.remove('drag-over'));
         row.classList.add('drag-over');
       }
     });
 
-    row.addEventListener('dragleave', () => {
-      row.classList.remove('drag-over');
-    });
+    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
 
-    row.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      row.classList.remove('drag-over');
+    row.addEventListener('drop', (e) => {
       if (dragType !== 'dish') return;
-      const targetId = row.dataset.dishId;
-      if (draggedId === targetId) return;
-
-      const targetCourseId = row.dataset.courseId || null;
-      const fromIndex = ctx.menu.dishes.findIndex(d => String(d.id) === String(draggedId));
-      const toIndex = ctx.menu.dishes.findIndex(d => String(d.id) === String(targetId));
-      if (fromIndex === -1 || toIndex === -1) return;
-
-      const [moved] = ctx.menu.dishes.splice(fromIndex, 1);
-      moved.course_id = targetCourseId ? parseInt(targetCourseId) : null;
-      ctx.menu.dishes.splice(toIndex, 0, moved);
-
-      const order = ctx.menu.dishes.map((d, i) => ({
-        dish_id: d.id,
-        sort_order: i,
-        course_id: d.course_id === undefined ? undefined : (d.course_id || null)
-      }));
-      try {
-        await reorderMenuDishes(menuId, order);
-        ctx.menu = await getMenu(menuId);
-        ctx.render();
-      } catch (err) {
-        showToast('Failed to reorder', 'error');
-      }
+      e.preventDefault();
+      e.stopPropagation();
+      clearMarks();
+      moveDishTo(row.dataset.dishId, row.dataset.courseId || null);
     });
   });
 
-  // Course drop zones (drop dish into empty course)
+  // Course drop zones (drop a dish into an empty course, or below its last dish)
   container.querySelectorAll('.mc-course-dishes').forEach(zone => {
     zone.addEventListener('dragover', (e) => {
       if (dragType !== 'dish') return;
@@ -883,41 +954,24 @@ function setupDragDrop(container, menuId, ctx) {
       e.dataTransfer.dropEffect = 'move';
       zone.classList.add('mc-drop-target');
     });
-
-    zone.addEventListener('dragleave', () => {
-      zone.classList.remove('mc-drop-target');
+    zone.addEventListener('dragleave', (e) => {
+      if (!zone.contains(e.relatedTarget)) zone.classList.remove('mc-drop-target');
     });
-
-    zone.addEventListener('drop', async (e) => {
+    zone.addEventListener('drop', (e) => {
+      if (dragType !== 'dish') return;
       e.preventDefault();
-      zone.classList.remove('mc-drop-target');
-      if (dragType !== 'dish' || !draggedId) return;
-      // If dropped on the zone itself (not on a dish row), move to end of this course
-      if (e.target.closest('.mb-dish-row')) return; // handled by dish drop
-
-      const targetCourseId = zone.dataset.courseId ? parseInt(zone.dataset.courseId) : null;
-      const dish = ctx.menu.dishes.find(d => String(d.id) === String(draggedId));
-      if (!dish) return;
-
-      try {
-        await updateMenuDish(menuId, draggedId, { course_id: targetCourseId });
-        ctx.menu = await getMenu(menuId);
-        ctx.render();
-        showToast('Dish moved');
-      } catch (err) {
-        showToast('Failed to move dish', 'error');
-      }
+      e.stopPropagation();
+      clearMarks();
+      moveDishToCourse(zone.dataset.courseId ? parseInt(zone.dataset.courseId) : null);
     });
   });
 
-  // Course section drag and drop (reorder courses)
-  const courseSections = container.querySelectorAll('.mc-course-section[draggable]');
+  // Reorder whole courses by their header handle
   courseSections.forEach(section => {
-    const handle = section.querySelector('.mc-course-drag');
-    if (!handle) return;
+    armHandle(section.querySelector('.mc-course-drag'), section);
 
-    handle.addEventListener('dragstart', (e) => {
-      e.stopPropagation();
+    section.addEventListener('dragstart', (e) => {
+      if (e.target !== section) return; // a dish row inside is being dragged
       draggedId = section.dataset.courseId;
       dragType = 'course';
       section.classList.add('dragging');
@@ -925,9 +979,13 @@ function setupDragDrop(container, menuId, ctx) {
       e.dataTransfer.setData('text/plain', `course:${draggedId}`);
     });
 
-    section.addEventListener('dragend', () => {
+    section.addEventListener('dragend', (e) => {
+      if (e.target !== section) return;
       section.classList.remove('dragging');
-      container.querySelectorAll('.drag-over').forEach(r => r.classList.remove('drag-over'));
+      section.draggable = false;
+      clearMarks();
+      draggedId = null;
+      dragType = null;
     });
 
     section.addEventListener('dragover', (e) => {
@@ -940,14 +998,14 @@ function setupDragDrop(container, menuId, ctx) {
       }
     });
 
-    section.addEventListener('dragleave', () => {
-      section.classList.remove('drag-over');
+    section.addEventListener('dragleave', (e) => {
+      if (!section.contains(e.relatedTarget)) section.classList.remove('drag-over');
     });
 
     section.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      section.classList.remove('drag-over');
       if (dragType !== 'course') return;
+      e.preventDefault();
+      clearMarks();
       const targetCourseId = section.dataset.courseId;
       if (draggedId === targetCourseId) return;
 
@@ -965,54 +1023,62 @@ function setupDragDrop(container, menuId, ctx) {
         ctx.menu = await getMenu(menuId);
         ctx.render();
       } catch (err) {
+        console.warn('Reorder courses failed:', err);
         showToast('Failed to reorder', 'error');
       }
     });
   });
 
-  // Touch support for dish drag handles
-  let touchDragId = null;
-  let touchStartY = 0;
-
+  // Touch: drag a dish by its handle and drop it on another dish or a course.
   dishRows.forEach(row => {
-    const handle = row.querySelector('.drag-handle:not(.mc-course-drag)');
+    const handle = row.querySelector('.drag-handle');
     if (!handle) return;
 
-    handle.addEventListener('touchstart', (e) => {
-      touchDragId = row.dataset.dishId;
-      touchStartY = e.touches[0].clientY;
-      row.classList.add('dragging');
-    }, { passive: true });
+    const targetAt = (touch) => {
+      const el = document.elementFromPoint(touch.clientX, touch.clientY);
+      if (!el) return {};
+      const overRow = el.closest('.mb-dish-row');
+      if (overRow && overRow !== row && container.contains(overRow)) return { row: overRow };
+      const zone = el.closest('.mc-course-dishes');
+      return zone && container.contains(zone) ? { zone } : {};
+    };
 
-    handle.addEventListener('touchmove', (e) => {
+    handle.addEventListener('touchstart', (e) => {
+      draggedId = row.dataset.dishId;
+      dragType = 'dish';
+      row.classList.add('dragging');
       e.preventDefault();
     }, { passive: false });
 
-    handle.addEventListener('touchend', async (e) => {
+    handle.addEventListener('touchmove', (e) => {
+      if (dragType !== 'dish') return;
+      e.preventDefault();
+      const touch = e.touches[0];
+      if (touch.clientY < 90) window.scrollBy(0, -14);
+      else if (touch.clientY > window.innerHeight - 110) window.scrollBy(0, 14);
+      clearMarks();
+      const target = targetAt(touch);
+      if (target.row) target.row.classList.add('drag-over');
+      else if (target.zone) target.zone.classList.add('mc-drop-target');
+    }, { passive: false });
+
+    const end = () => {
       row.classList.remove('dragging');
-      if (!touchDragId) return;
+      clearMarks();
+      draggedId = null;
+      dragType = null;
+    };
 
-      const touchEndY = e.changedTouches[0].clientY;
-      const diff = touchEndY - touchStartY;
-      const fromIndex = ctx.menu.dishes.findIndex(d => String(d.id) === String(touchDragId));
-
-      let toIndex = fromIndex;
-      if (diff > 40 && fromIndex < ctx.menu.dishes.length - 1) toIndex = fromIndex + 1;
-      else if (diff < -40 && fromIndex > 0) toIndex = fromIndex - 1;
-
-      if (toIndex !== fromIndex) {
-        const [moved] = ctx.menu.dishes.splice(fromIndex, 1);
-        ctx.menu.dishes.splice(toIndex, 0, moved);
-        const order = ctx.menu.dishes.map((d, i) => ({ dish_id: d.id, sort_order: i }));
-        try {
-          await reorderMenuDishes(menuId, order);
-          ctx.render();
-        } catch (err) {
-          showToast('Failed to reorder', 'error');
-        }
-      }
-      touchDragId = null;
+    handle.addEventListener('touchend', async (e) => {
+      if (dragType !== 'dish') return;
+      const target = targetAt(e.changedTouches[0]);
+      row.classList.remove('dragging');
+      clearMarks();
+      if (target.row) await moveDishTo(target.row.dataset.dishId, target.row.dataset.courseId || null);
+      else if (target.zone) await moveDishToCourse(target.zone.dataset.courseId ? parseInt(target.zone.dataset.courseId) : null);
+      end();
     });
+    handle.addEventListener('touchcancel', end);
   });
 }
 
@@ -1025,8 +1091,8 @@ function renderDishRow(dish, isHouse, scheduleDays, batchLabel) {
   try { dishActiveDays = dish.active_days ? JSON.parse(dish.active_days) : null; } catch { /* ignore */ }
   const hasNote = dish.menu_dish_notes && dish.menu_dish_notes.trim();
   return `
-    <div class="mb-dish-row ${hasConflict ? 'allergy-conflict' : ''} ${isTemp ? 'mb-temp-dish' : ''}" data-dish-id="${dish.id}" data-course-id="${dish.course_id || ''}" data-temporary="${isTemp ? '1' : '0'}" draggable="true">
-      <div class="drag-handle" title="Drag to reorder">&#8942;&#8942;</div>
+    <div class="mb-dish-row ${hasConflict ? 'allergy-conflict' : ''} ${isTemp ? 'mb-temp-dish' : ''}" data-dish-id="${dish.id}" data-course-id="${dish.course_id || ''}" data-temporary="${isTemp ? '1' : '0'}">
+      <div class="drag-handle" title="Drag to reorder">${GRIP_SVG}</div>
       <div class="mb-dish-thumb">
         ${dish.photo_path
           ? `<img src="${escapeHtml(dish.photo_path)}" alt="${escapeHtml(dish.name)}">`
@@ -1064,7 +1130,7 @@ function renderDishRow(dish, isHouse, scheduleDays, batchLabel) {
         <button class="btn btn-icon servings-dec" data-dish="${dish.id}">-</button>
         <input type="number" class="mb-servings-input" inputmode="numeric" data-dish="${dish.id}" value="${dish.servings}" min="1" step="1" title="Number of batches">
         <button class="btn btn-icon servings-inc" data-dish="${dish.id}">+</button>
-        <span class="mb-servings-label">${(dish.batch_yield || 1) > 1 ? escapeHtml((batchLabel || 'batch') + ((batchLabel || 'batch').endsWith('s') ? '' : 'es')) : 'servings'}</span>
+        <span class="mb-servings-label">${(dish.batch_yield || 1) > 1 ? escapeHtml(pluralLabel(batchLabel || 'batch')) : 'servings'}</span>
         ${(dish.batch_yield || 1) > 1 ? `
           <span class="mb-portions-label">(${dish.total_portions} portions)</span>
           <input type="number" class="input mb-portion-target" data-dish="${dish.id}" data-yield="${dish.batch_yield}"
@@ -1088,9 +1154,9 @@ function renderCourseSection(course, dishes, isHouse, scheduleDays, isCoursed, b
   const hasNote = course.notes && course.notes.trim();
   const label = isCoursed ? 'Course' : 'Section';
   return `
-    <div class="mc-course-section" data-course-id="${course.id}" draggable="true">
+    <div class="mc-course-section" data-course-id="${course.id}">
       <div class="mc-course-header">
-        <div class="drag-handle mc-course-drag" title="Drag to reorder ${label.toLowerCase()}">&#8942;&#8942;</div>
+        <div class="drag-handle mc-course-drag" title="Drag to reorder ${label.toLowerCase()}">${GRIP_SVG}</div>
         <h2 class="mc-course-name">${escapeHtml(course.name)}</h2>
         <span class="mc-course-dish-count">${dishes.length} dish${dishes.length !== 1 ? 'es' : ''}</span>
         <button class="btn btn-icon mc-course-note-btn ${hasNote ? 'mc-has-note' : ''}" title="${label} notes">
@@ -1264,12 +1330,12 @@ async function showScaleModal(menuId, ctx) {
 
       for (const group of data.groups) {
         html += `<div class="todo-group">
-          <h3 class="todo-group-title">${capitalize(group.category)}</h3>`;
+          <h3 class="todo-group-title">${escapeHtml(capitalize(group.category))}</h3>`;
         for (const item of group.items) {
           html += `<div class="todo-item" style="cursor:default;">
             <span class="todo-text">
               <strong>${escapeHtml(item.ingredient)}</strong>
-              <span class="todo-qty">${item.total_quantity} ${item.unit}</span>
+              <span class="todo-qty">${escapeHtml(shoppingQty(item))}</span>
               ${item.estimated_cost !== null ? `<span class="todo-cost">$${item.estimated_cost.toFixed(2)}</span>` : ''}
             </span>
           </div>`;
@@ -1282,32 +1348,17 @@ async function showScaleModal(menuId, ctx) {
       resultDiv.innerHTML = html;
 
       modal.querySelector('#scale-print-btn').addEventListener('click', () => {
-        const printHtml = `
-          <html><head><title>Scaled Shopping List - ${escapeHtml(data.menu_name)}</title>
-          <style>
-            body { font-family: -apple-system, sans-serif; padding: 20px; }
-            h1 { font-size: 1.4rem; margin-bottom: 4px; }
-            h3 { margin-top: 16px; border-bottom: 1px solid #ccc; padding-bottom: 4px; }
-            .item { padding: 4px 0; display: flex; justify-content: space-between; }
-            .summary { margin: 12px 0; padding: 8px; background: #f5f5f0; }
-          </style></head><body>
-          <h1>Scaled Shopping List: ${escapeHtml(data.menu_name)}</h1>
-          <div class="summary">
-            <strong>${data.covers} covers</strong> (${data.scale_factor}x scale) |
-            Estimated Total: <strong>$${data.total_estimated_cost.toFixed(2)}</strong>
-          </div>
-          ${data.groups.map(g => `
-            <h3>${capitalize(g.category)}</h3>
-            ${g.items.map(i => `
-              <div class="item">
-                <span>${escapeHtml(i.ingredient)} &mdash; ${i.total_quantity} ${i.unit}</span>
-                <span>${i.estimated_cost !== null ? '$' + i.estimated_cost.toFixed(2) : ''}</span>
-              </div>
-            `).join('')}
-          `).join('')}
-          </body></html>
-        `;
-        printSheet(printHtml);
+        printSheet({
+          title: `Scaled Shopping List - ${data.menu_name}`,
+          body: sheetHead({
+            kind: 'Scaled Shopping List',
+            title: data.menu_name,
+            meta: [
+              `<span class="ps-strong">${data.covers} covers</span>`,
+              `${data.scale_factor}&times; scale`,
+            ],
+          }) + shoppingTable(data.groups, { checks: true, total: data.total_estimated_cost }),
+        });
       });
 
     } catch (err) {
@@ -1317,143 +1368,133 @@ async function showScaleModal(menuId, ctx) {
   });
 }
 
-// ---- Kitchen Print ----
-async function showKitchenPrint(menuId) {
+// ---- Menu print sheets ----
+// "tray" -> "trays", "batch" -> "batches", "portions" stays as typed.
+function pluralLabel(label) {
+  if (/s$/i.test(label)) return label;
+  if (/(ch|sh|x|z)$/i.test(label)) return label + 'es';
+  return label + 's';
+}
+
+// mode 'service': the line-up sheet (components, service process, allergens).
+// mode 'prep': the recipes, with quantities scaled to this menu's batches.
+async function showKitchenPrint(menuId, mode = 'service') {
+  const isPrep = mode === 'prep';
   try {
     const data = await getMenuKitchenPrint(menuId);
     const courses = data.courses || [];
     const isCoursed = (data.menu.service_style || 'alacarte') === 'coursed';
     const hasCourses = courses.length > 0;
-
     const batchLabel = data.menu.batch_label || 'batch';
-    const batchLabelPlural = batchLabel + (batchLabel.endsWith('s') ? '' : 'es');
+    const kind = isPrep ? 'Prep Sheet' : 'Service Sheet';
 
-    let html = `
-      <html><head><title>Service Sheet - ${escapeHtml(data.menu.name)}</title>
-      <style>
-        body { font-family: -apple-system, sans-serif; padding: 12px 16px; color: #1a1a1a; font-size: 13px; line-height: 1.35; }
-        h1 { font-size: 1.3rem; margin: 0 0 4px; border-bottom: 2px solid #1a1a1a; padding-bottom: 4px; }
-        .meta { font-size: 0.8rem; color: #555; margin: 4px 0 10px; }
-        .meta .alert { color: #d32f2f; font-weight: 700; }
-        .course-header { font-size: 1.1rem; font-weight: 700; margin: 14px 0 4px; padding: 4px 0 2px; border-bottom: 2px solid #333; }
-        .course-notes { font-size: 0.78rem; color: #555; font-style: italic; margin: 2px 0 8px; padding: 3px 8px; background: #f0f8ff; border-left: 3px solid #4a90d9; }
-        .dish-block { margin: 0 0 10px; padding-bottom: 10px; border-bottom: 1px solid #ddd; page-break-inside: avoid; display: grid; grid-template-columns: 100px 1fr; gap: 0 12px; }
-        .course-num { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #888; padding-top: 2px; }
-        .course-cat { font-size: 0.65rem; color: #aaa; margin-top: 1px; text-transform: capitalize; }
-        .dish-name { font-size: 1rem; font-weight: 700; margin-bottom: 3px; }
-        .dish-note { font-size: 0.78rem; color: #444; margin: 2px 0 4px; padding: 3px 6px; background: #fffde7; border-left: 3px solid #f9a825; font-style: italic; }
-        .allergens { margin-bottom: 4px; }
-        .allergen-tag { display: inline-block; padding: 1px 6px; font-size: 0.68rem; font-weight: 700; background: #ffcdd2; color: #b71c1c; border-radius: 10px; margin-right: 2px; margin-bottom: 2px; }
-        .components { margin: 2px 0 6px; padding-left: 0; list-style: none; }
-        .components li { font-size: 0.82rem; font-weight: 600; color: #1a1a1a; padding: 1px 0; border-bottom: 1px solid #f0f0f0; }
-        .notes { font-size: 0.78rem; color: #333; margin-top: 4px; padding: 4px 8px; background: #f5f5f0; border-left: 3px solid #999; }
-        .notes-label { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #888; margin-bottom: 1px; }
-        .subs { font-size: 0.78rem; margin-top: 4px; padding: 3px 8px; background: #fff3e0; border-left: 3px solid #e65100; }
-        .subs strong { color: #e65100; }
-        @media print { body { padding: 0; } }
-      </style></head><body>
-      <h1>${escapeHtml(data.menu.name)}</h1>
-      <div class="meta">
-        Printed: ${new Date().toLocaleDateString()}
-        ${data.expected_covers ? ` &nbsp;·&nbsp; <strong>Covers: ${data.expected_covers}</strong>` : ''}
-        ${data.guest_allergies.length ? ` &nbsp;·&nbsp; <span class="alert">&#9888; Guest Allergies: ${escapeHtml(data.guest_allergies.join(', ').toUpperCase())}</span>` : ''}
-        ${hasCourses ? ` &nbsp;·&nbsp; ${courses.length} ${isCoursed ? 'course' : 'section'}${courses.length !== 1 ? 's' : ''}` : ''}
-      </div>
-    `;
+    let body = sheetHead({
+      kind,
+      title: data.menu.name,
+      meta: [
+        data.expected_covers ? `<span class="ps-strong">${data.expected_covers} covers</span>` : '',
+        `${data.dishes.length} dish${data.dishes.length === 1 ? '' : 'es'}`,
+        hasCourses ? `${courses.length} ${isCoursed ? 'course' : 'section'}${courses.length !== 1 ? 's' : ''}` : '',
+      ],
+    });
 
-    function renderDishBlock(dish, courseNum) {
+    if (data.guest_allergies.length) {
+      body += `<div class="ps-alert"><span class="ps-label">Guest allergies</span>${escapeHtml(data.guest_allergies.join(', ').toUpperCase())}</div>`;
+    }
+
+    function renderDishBlock(dish, position) {
       const batchYield = dish.batch_yield || 1;
       const servings = dish.servings || 1;
       const batchInfo = servings > 1 || batchYield > 1
-        ? ` &mdash; ${servings} ${servings !== 1 ? escapeHtml(batchLabelPlural) : escapeHtml(batchLabel)}${batchYield > 1 ? ` (${dish.total_portions || servings * batchYield} portions)` : ''}`
+        ? ` <span class="ps-dish-qty">&mdash; ${batchYield > 1
+          ? `${servings} ${escapeHtml(servings !== 1 ? pluralLabel(batchLabel) : batchLabel)} (${dish.total_portions || servings * batchYield} portions)`
+          : `${servings} portions`}</span>`
         : '';
 
-      let block = `<div class="dish-block">`;
-      block += `<div><div class="course-num">${courseNum}</div><div class="course-cat">${escapeHtml(dish.category || '')}</div></div>`;
-      block += `<div>`;
-      block += `<div class="dish-name">${escapeHtml(dish.name)}${batchInfo}</div>`;
+      // Service blocks are short, so keep each one on a single page. Prep
+      // blocks can outgrow a page; let those break between table rows.
+      let block = `<div class="ps-dish${isPrep ? '' : ' ps-keep'}">`;
+      block += `<div class="ps-pos">${escapeHtml(position)}${dish.category ? ` &middot; ${escapeHtml(dish.category)}` : ''}</div>`;
+      block += `<div class="ps-dish-name">${escapeHtml(dish.name)}${batchInfo}</div>`;
 
       if (dish.menu_dish_notes) {
-        block += `<div class="dish-note">${escapeHtml(dish.menu_dish_notes)}</div>`;
+        block += `<div class="ps-note">${escapeHtml(dish.menu_dish_notes)}</div>`;
       }
+      block += sheetChips(dish.allergens);
 
-      if (dish.allergens && dish.allergens.length) {
-        block += `<div class="allergens">${dish.allergens.map(a => `<span class="allergen-tag">${escapeHtml(a)}</span>`).join('')}</div>`;
-      }
-
-      if (dish.components && dish.components.length) {
-        block += `<ul class="components">${dish.components.map(c => `<li>${escapeHtml(c.name)}</li>`).join('')}</ul>`;
-      }
-
-      if (dish.service_directions && dish.service_directions.length) {
-        block += '<div style="margin:4px 0;"><div class="notes-label">Service Process</div>';
-        let stepNum = 0;
-        for (const d of dish.service_directions) {
-          if (d.type === 'section') {
-            block += '<div style="font-weight:700;margin:4px 0 2px;border-bottom:1px solid #ddd;padding-bottom:1px;font-size:0.82rem;">' + escapeHtml(d.text) + '</div>';
-          } else {
-            stepNum++;
-            block += '<div style="display:flex;gap:4px;margin-bottom:2px;font-size:0.82rem;"><span style="font-weight:700;color:#888;min-width:16px;">' + stepNum + '.</span><span>' + escapeHtml(d.text) + '</span></div>';
+      if (isPrep) {
+        const ingredients = dish.ingredients || [];
+        if (ingredients.length) {
+          block += '<table class="ps-table"><thead><tr><th>Ingredient</th><th class="ps-num">Qty</th><th>Prep</th></tr></thead><tbody>';
+          for (const ing of ingredients) {
+            const norm = ing.quantity ? autoNormalize(ing.quantity, ing.unit) : null;
+            const qty = norm ? `${norm.qty} ${norm.unit || ''}`.trim() : (ing.unit || '');
+            block += `<tr><td>${escapeHtml(ing.ingredient_name)}</td><td class="ps-num">${escapeHtml(qty)}</td><td>${escapeHtml(ing.prep_note || '')}</td></tr>`;
           }
+          block += '</tbody></table>';
         }
-        block += '</div>';
+        if (dish.directions && dish.directions.length) {
+          block += '<span class="ps-label">Method</span>' + sheetSteps(dish.directions);
+        } else if (dish.chefs_notes) {
+          block += `<span class="ps-label">Chef's notes</span><div class="ps-note">${escapeHtml(dish.chefs_notes)}</div>`;
+        }
+        if (!ingredients.length && !(dish.directions && dish.directions.length) && !dish.chefs_notes) {
+          block += '<div class="ps-empty">No recipe recorded for this dish.</div>';
+        }
+      } else {
+        if (dish.components && dish.components.length) {
+          block += `<ul class="ps-list">${dish.components.map(c => `<li>${escapeHtml(c.name)}</li>`).join('')}</ul>`;
+        }
+        if (dish.service_directions && dish.service_directions.length) {
+          block += '<span class="ps-label">Service process</span>' + sheetSteps(dish.service_directions);
+        }
+        if (dish.substitutions && dish.substitutions.length) {
+          block += '<span class="ps-label">Substitutions</span>' + sheetSubstitutions(dish.substitutions);
+        }
+        if (dish.service_notes) {
+          block += `<span class="ps-label">Service notes</span><div class="ps-note">${escapeHtml(dish.service_notes)}</div>`;
+        }
       }
 
-      if (dish.substitutions && dish.substitutions.length) {
-        block += `<div class="subs"><strong>Subs:</strong> `;
-        block += dish.substitutions.map(s =>
-          `${escapeHtml(s.allergen)}: ${escapeHtml(s.original_ingredient)} &rarr; ${escapeHtml(s.substitute_ingredient)}${s.notes ? ' (' + escapeHtml(s.notes) + ')' : ''}`
-        ).join('; ');
-        block += `</div>`;
-      }
-
-      if (dish.service_notes) {
-        block += `<div class="notes"><div class="notes-label">Service Notes</div>${escapeHtml(dish.service_notes)}</div>`;
-      }
-
-      block += `</div></div>`;
+      block += '</div>';
       return block;
     }
 
     if (hasCourses) {
-      // Print by courses
       let courseNum = 1;
       for (const course of courses) {
         const courseDishes = (data.courseMap[course.id] || []);
-        html += `<div class="course-header">${isCoursed ? `Course ${courseNum}: ` : ''}${escapeHtml(course.name)}</div>`;
+        body += `<div class="ps-course">${isCoursed ? `Course ${courseNum}: ` : ''}${escapeHtml(course.name)}</div>`;
         if (course.notes) {
-          html += `<div class="course-notes">${escapeHtml(course.notes)}</div>`;
+          body += `<div class="ps-course-note">${escapeHtml(course.notes)}</div>`;
         }
-        let dishNum = 1;
-        for (const dish of courseDishes) {
-          html += renderDishBlock(dish, `${isCoursed ? `Course ${courseNum}` : escapeHtml(course.name)} · Dish ${dishNum}`);
-          dishNum++;
-        }
+        courseDishes.forEach((dish, i) => {
+          body += renderDishBlock(dish, `Dish ${i + 1} of ${courseDishes.length}`);
+        });
         if (!courseDishes.length) {
-          html += '<p style="color:#888;font-style:italic;margin:8px 0;">No dishes in this course</p>';
+          body += `<div class="ps-empty">No dishes in this ${isCoursed ? 'course' : 'section'}</div>`;
         }
         courseNum++;
       }
 
-      // Unassigned dishes
       if (data.unassigned && data.unassigned.length) {
-        html += '<div class="course-header">Other Dishes</div>';
+        body += '<div class="ps-course">Other Dishes</div>';
         data.unassigned.forEach((dish, i) => {
-          html += renderDishBlock(dish, `Dish ${i + 1}`);
+          body += renderDishBlock(dish, `Dish ${i + 1} of ${data.unassigned.length}`);
         });
       }
-    } else {
-      // Original: sequential by sort order
+    } else if (data.dishes.length) {
       data.dishes.forEach((dish, i) => {
-        html += renderDishBlock(dish, `Course ${i + 1}`);
+        body += renderDishBlock(dish, `${isCoursed ? 'Course' : 'Dish'} ${i + 1}`);
       });
+    } else {
+      body += '<div class="ps-empty">No dishes on this menu yet.</div>';
     }
 
-    html += `</body></html>`;
-    printSheet(html);
+    printSheet({ title: `${kind} - ${data.menu.name}`, body });
   } catch (err) {
-    console.warn('Service sheet generation failed:', err);
-    showToast('Could not generate service sheet. Please try again.', 'error');
+    console.warn('Menu sheet generation failed:', err);
+    showToast('Could not build the sheet. Please try again.', 'error');
   }
 }
 
@@ -1731,7 +1772,48 @@ export async function renderMenuBuilder(container, menuId) {
   // Shared context object allows extracted functions to read/write menu and trigger re-render
   const ctx = { menu, render };
 
+  let disposed = false;
+
+  // Saves re-render the whole page. Remember which field the chef is typing
+  // in (and what they typed) so a save or a sync from another device does not
+  // pull the keyboard away or wipe a half-written note.
+  const KEYED_FIELDS = ['mb-servings-input', 'mb-portion-target', 'mc-dish-note-textarea', 'mc-course-note-textarea', 'allergen-cover-count'];
+  function captureFocus() {
+    const el = document.activeElement;
+    if (!el || !container.contains(el) || !('value' in el)) return null;
+    let selector = null;
+    if (el.id) {
+      selector = '#' + CSS.escape(el.id);
+    } else {
+      const cls = KEYED_FIELDS.find(c => el.classList.contains(c));
+      const attr = ['dish', 'courseId', 'allergen'].find(k => el.dataset[k] !== undefined);
+      if (cls && attr) {
+        const name = attr === 'courseId' ? 'course-id' : attr;
+        selector = `.${cls}[data-${name}="${CSS.escape(el.dataset[attr])}"]`;
+      }
+    }
+    if (!selector) return null;
+    let start = null;
+    let end = null;
+    try { start = el.selectionStart; end = el.selectionEnd; } catch { /* number inputs */ }
+    return { selector, value: el.value, start, end };
+  }
+  function restoreFocus(saved) {
+    if (!saved) return;
+    const el = container.querySelector(saved.selector);
+    if (!el) return;
+    el.closest('.mc-dish-note-area, .mc-course-note-area')?.classList.add('mc-note-open');
+    el.value = saved.value;
+    el.focus({ preventScroll: true });
+    if (saved.start !== null) {
+      try { el.setSelectionRange(saved.start, saved.end); } catch { /* number inputs */ }
+    }
+  }
+
   function render() {
+    // A save can finish after the chef has moved to another page.
+    if (disposed) return;
+    const focused = captureFocus();
     const state = parseMenuState(ctx.menu);
     container.innerHTML = buildMenuBuilderHTML(ctx.menu, state);
 
@@ -1747,6 +1829,7 @@ export async function renderMenuBuilder(container, menuId) {
     setupDishRowActions(container, menuId, ctx);
     setupCourseManagement(container, menuId, state.courses, state.isCoursed, state.styleLabel, ctx);
     setupDragDrop(container, menuId, ctx);
+    restoreFocus(focused);
   }
 
   // Real-time sync listeners
@@ -1760,6 +1843,7 @@ export async function renderMenuBuilder(container, menuId) {
   };
   window.addEventListener('sync:menu_updated', onMenuUpdate);
   const cleanup = () => {
+    disposed = true;
     window.removeEventListener('sync:menu_updated', onMenuUpdate);
     window.removeEventListener('hashchange', cleanup);
   };

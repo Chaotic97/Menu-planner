@@ -1,4 +1,10 @@
-const { Pool } = require('pg');
+const { Pool, types } = require('pg');
+
+// node-postgres returns BIGINT (COUNT/SUM results) and NUMERIC as strings by
+// default. Every count in this app fits comfortably in a JS number, and the
+// routes/frontend expect numbers (the SQLite-era behaviour), so parse them.
+types.setTypeParser(types.builtins.INT8, (v) => (v === null ? null : parseInt(v, 10)));
+types.setTypeParser(types.builtins.NUMERIC, (v) => (v === null ? null : parseFloat(v)));
 const path = require('path');
 const fs = require('fs');
 
@@ -19,11 +25,19 @@ function convertPlaceholders(sql) {
  * Statement wrapper — provides .get(), .all(), .run() with async pg queries.
  * Mirrors the old sql.js StmtWrapper API but returns promises.
  */
+// Tables with composite/natural primary keys — there is no `id` to return, so
+// auto-appending `RETURNING id` to an INSERT would fail with
+// 'column "id" does not exist'.
+const TABLES_WITHOUT_ID = new Set([
+  'schema_version', 'settings', 'dish_allergens', 'ingredient_allergens', 'dish_tags',
+]);
+
 class StmtWrapper {
   constructor(queryFn, sql) {
     this._query = queryFn;
     this._sql = convertPlaceholders(sql);
-    this._isInsert = /^\s*INSERT\s/i.test(sql);
+    const insert = /^\s*INSERT\s+INTO\s+"?(\w+)"?/i.exec(sql);
+    this._isInsert = !!insert && !TABLES_WITHOUT_ID.has(insert[1].toLowerCase());
   }
 
   async get(...params) {
@@ -124,6 +138,63 @@ class DbWrapper {
   }
 }
 
+/**
+ * Schema migrations, applied in order to databases created before the change.
+ * schema-pg.sql always describes the latest version, so a fresh database
+ * starts at the highest number here and runs none of them.
+ */
+const MIGRATIONS = [
+  {
+    // A dish may list the same ingredient more than once (butter in the sauce,
+    // butter to finish). The old UNIQUE(dish_id, ingredient_id) made the save
+    // route merge or silently drop the repeats.
+    version: 2,
+    sql: `
+      DO $$
+      DECLARE c record;
+      BEGIN
+        FOR c IN
+          SELECT conname FROM pg_constraint
+          WHERE conrelid = 'dish_ingredients'::regclass AND contype = 'u'
+        LOOP
+          EXECUTE format('ALTER TABLE dish_ingredients DROP CONSTRAINT %I', c.conname);
+        END LOOP;
+      END $$;
+    `,
+  },
+  {
+    // "Have it" tick on the shopping list. The column existed in the SQLite
+    // schema and was lost in the move to PostgreSQL.
+    version: 3,
+    sql: 'ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS in_stock INTEGER NOT NULL DEFAULT 0',
+  },
+];
+
+async function runMigrations(pool) {
+  const { rows } = await pool.query('SELECT version FROM schema_version LIMIT 1');
+  let current = rows.length ? Number(rows[0].version) : 1;
+
+  for (const migration of MIGRATIONS) {
+    if (current >= migration.version) continue;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(migration.sql);
+      await client.query('UPDATE schema_version SET version = $1', [migration.version]);
+      await client.query('COMMIT');
+      current = migration.version;
+      console.log(`Applied schema migration ${migration.version}.`);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      // Keep serving on the old schema rather than refusing to start.
+      console.error(`Schema migration ${migration.version} failed:`, err.message);
+      break;
+    } finally {
+      client.release();
+    }
+  }
+}
+
 async function initialize() {
   const pool = new Pool({
     connectionString: DATABASE_URL,
@@ -162,9 +233,7 @@ async function initialize() {
     console.log('Loaded existing database.');
   }
 
-  // Future migrations would go here, keyed off schema_version.version
-  // const currentVersion = (await pool.query('SELECT version FROM schema_version')).rows[0].version;
-  // if (currentVersion < 2) { await pool.query(MIGRATION_2); await pool.query('UPDATE schema_version SET version = 2'); }
+  await runMigrations(pool);
 
   // Auto-purge soft-deleted records older than 7 days
   try { await pool.query("DELETE FROM dishes WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - INTERVAL '7 days'"); } catch {}
@@ -192,4 +261,4 @@ function getDb() {
   return initPromise;
 }
 
-module.exports = { getDb };
+module.exports = { getDb, DbWrapper, TxWrapper, StmtWrapper };

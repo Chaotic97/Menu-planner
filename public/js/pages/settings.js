@@ -4,6 +4,7 @@ import { escapeHtml } from '../utils/escapeHtml.js';
 import { restartNotifications } from '../utils/notifications.js';
 import { checkModelCached, preDownloadModel, deleteModelCache } from '../utils/speechToText.js';
 import { startRegistration } from '/js/lib/simplewebauthn-browser/index.js';
+import { parseServerTime } from '../utils/dates.js';
 
 const EU_14 = [
   'celery', 'crustaceans', 'eggs', 'fish', 'gluten', 'lupin',
@@ -703,7 +704,7 @@ async function setupPasskeySection(container) {
         return;
       }
       listEl.innerHTML = passkeys.map(pk => {
-        const date = new Date((pk.created_at || '').replace(' ', 'T') + 'Z').toLocaleDateString(undefined, {
+        const date = (parseServerTime(pk.created_at) || new Date()).toLocaleDateString(undefined, {
           year: 'numeric', month: 'short', day: 'numeric',
         });
         const shortId = pk.id.slice(0, 8) + '...';

@@ -3,16 +3,32 @@ import { escapeHtml } from '../utils/escapeHtml.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { ALLERGEN_LIST, capitalize } from '../data/allergens.js';
+import { INGREDIENT_CATEGORIES } from '../data/units.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
 
-const CATEGORIES = [
-  'produce', 'protein', 'dairy', 'dry goods', 'spices',
-  'oils & fats', 'sauces', 'bakery', 'frozen', 'beverages', 'other',
-];
+// Costs are stored per base unit (per g, per ml). Nobody buys beef by the
+// gram, so they are shown and typed per kg / per L and converted on save.
+function priceUnit(baseUnit) {
+  const unit = (baseUnit || 'g').trim();
+  const lower = unit.toLowerCase();
+  if (lower === 'g') return { unit: 'kg', factor: 1000 };
+  if (lower === 'ml') return { unit: 'L', factor: 1000 };
+  return { unit, factor: 1 };
+}
 
-function formatCost(val) {
-  if (val === null || val === undefined || val === 0) return '-';
-  return `$${Number(val).toFixed(2)}`;
+// Stored cost -> the number shown in the box ('' when there is none).
+function shownCost(ing) {
+  if (!ing.unit_cost) return '';
+  return String(Number((ing.unit_cost * priceUnit(ing.base_unit).factor).toFixed(4)));
+}
+
+// Typed number -> stored cost, or null if it is not a valid amount.
+function storedCost(text, baseUnit) {
+  const trimmed = String(text).trim();
+  if (trimmed === '') return 0;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return value / priceUnit(baseUnit).factor;
 }
 
 export async function renderIngredientList(container) {
@@ -20,6 +36,9 @@ export async function renderIngredientList(container) {
   let searchQuery = '';
   let sortField = 'name';
   let sortDir = 'asc';
+  // 'uncosted' when arriving from a dish's "Add costs" link
+  let filter = sessionStorage.getItem('il_filter') === 'uncosted' ? 'uncosted' : 'all';
+  sessionStorage.removeItem('il_filter');
 
   container.innerHTML = loadingHTML('Loading...');
 
@@ -52,9 +71,18 @@ export async function renderIngredientList(container) {
     return sortDir === 'asc' ? ' &#9650;' : ' &#9660;';
   }
 
+  const needsCost = (ing) => !ing.unit_cost;
+
+  function summaryText() {
+    const total = ingredients.length;
+    const missing = ingredients.filter(needsCost).length;
+    return `${total} ingredient${total !== 1 ? 's' : ''}${missing ? ` · ${missing} without a cost` : ''}`;
+  }
+
   function render() {
-    const sortedList = sorted(ingredients);
-    const totalCount = ingredients.length;
+    const visible = filter === 'uncosted' ? ingredients.filter(needsCost) : ingredients;
+    const sortedList = sorted(visible);
+    const missing = ingredients.filter(needsCost).length;
 
     container.innerHTML = `
       <div class="page-header">
@@ -65,25 +93,30 @@ export async function renderIngredientList(container) {
         <div class="il-search-wrap">
           <input type="search" class="input il-search" id="il-search" inputmode="search" placeholder="Search ingredients..." value="${escapeHtml(searchQuery)}">
         </div>
-        <div class="il-summary">
-          ${totalCount} ingredient${totalCount !== 1 ? 's' : ''}
+        <div class="il-filter" role="group" aria-label="Show">
+          <button type="button" class="il-filter-btn${filter === 'all' ? ' active' : ''}" data-filter="all" aria-pressed="${filter === 'all'}">All</button>
+          <button type="button" class="il-filter-btn${filter === 'uncosted' ? ' active' : ''}" data-filter="uncosted" aria-pressed="${filter === 'uncosted'}">Needs cost<span class="il-filter-count" id="il-missing-count">${missing || ''}</span></button>
         </div>
+        <div class="il-summary" id="il-summary">${summaryText()}</div>
       </div>
 
       ${sortedList.length === 0 ? emptyStateHTML({
         icon: 'ingredients',
-        title: searchQuery ? 'No ingredients match your search' : 'No ingredients yet',
-        message: searchQuery ? 'Try a different search term.' : 'Add ingredients when creating dishes.',
+        title: filter === 'uncosted' && ingredients.length
+          ? 'Every ingredient has a cost'
+          : searchQuery ? 'No ingredients match your search' : 'No ingredients yet',
+        message: filter === 'uncosted' && ingredients.length
+          ? 'Food cost on your dishes is complete.'
+          : searchQuery ? 'Try a different search term.' : 'Add ingredients when creating dishes.',
       }) : `
         <div class="il-table-wrap">
           <table class="il-table">
             <thead>
               <tr>
                 <th class="il-th il-th-sortable" data-sort="name">Name${sortIcon('name')}</th>
-                <th class="il-th il-th-sortable il-th-cost" data-sort="unit_cost">Unit Cost${sortIcon('unit_cost')}</th>
-                <th class="il-th il-th-unit">Unit</th>
+                <th class="il-th il-th-sortable il-th-cost" data-sort="unit_cost">Cost${sortIcon('unit_cost')}</th>
                 <th class="il-th il-th-sortable il-th-cat" data-sort="category">Category${sortIcon('category')}</th>
-                <th class="il-th il-th-sortable il-th-usage" data-sort="dish_count">Used In${sortIcon('dish_count')}</th>
+                <th class="il-th il-th-sortable il-th-usage" data-sort="dish_count">Dishes${sortIcon('dish_count')}</th>
                 <th class="il-th il-th-actions"></th>
               </tr>
             </thead>
@@ -91,8 +124,15 @@ export async function renderIngredientList(container) {
               ${sortedList.map(ing => `
                 <tr class="il-row" data-id="${ing.id}">
                   <td class="il-td il-td-name">${escapeHtml(ing.name)}</td>
-                  <td class="il-td il-td-cost">${formatCost(ing.unit_cost)}</td>
-                  <td class="il-td il-td-unit">${escapeHtml(ing.base_unit || '-')}</td>
+                  <td class="il-td il-td-cost">
+                    <span class="il-cost-field">
+                      <span class="il-cost-cur">$</span>
+                      <input type="text" class="il-cost-input" inputmode="decimal" autocomplete="off" data-id="${ing.id}"
+                        value="${escapeHtml(shownCost(ing))}" placeholder="&ndash;"
+                        aria-label="Cost of ${escapeHtml(ing.name)} per ${escapeHtml(priceUnit(ing.base_unit).unit)}">
+                      <span class="il-cost-unit">/ ${escapeHtml(priceUnit(ing.base_unit).unit)}</span>
+                    </span>
+                  </td>
                   <td class="il-td il-td-cat">${escapeHtml(ing.category || 'other')}</td>
                   <td class="il-td il-td-usage">${ing.dish_count || 0}</td>
                   <td class="il-td il-td-actions">
@@ -110,6 +150,34 @@ export async function renderIngredientList(container) {
         </div>
       `}
     `;
+
+    // Filter
+    container.querySelectorAll('.il-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (filter === btn.dataset.filter) return;
+        filter = btn.dataset.filter;
+        render();
+      });
+    });
+
+    // Cost boxes: type a price, Enter or Tab to the next one. Saved without
+    // re-drawing the table so the cursor stays where it is.
+    container.querySelectorAll('.il-cost-input').forEach(input => {
+      input.addEventListener('focus', () => input.select());
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          const ing = ingredients.find(i => String(i.id) === input.dataset.id);
+          if (ing) input.value = shownCost(ing);
+          input.blur();
+        }
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        const boxes = [...container.querySelectorAll('.il-cost-input')];
+        const next = boxes[boxes.indexOf(input) + 1];
+        if (next) next.focus(); else input.blur();
+      });
+      input.addEventListener('change', () => saveCost(input));
+    });
 
     // Search
     let searchTimer = null;
@@ -140,7 +208,7 @@ export async function renderIngredientList(container) {
     container.querySelectorAll('.il-row').forEach(row => {
       row.style.cursor = 'pointer';
       row.addEventListener('click', (e) => {
-        if (e.target.closest('.il-edit-btn')) return; // let button handler fire
+        if (e.target.closest('.il-edit-btn, .il-cost-field')) return; // their own handlers
         const id = row.dataset.id;
         const ing = ingredients.find(i => String(i.id) === String(id));
         if (ing) openEditModal(ing);
@@ -153,6 +221,34 @@ export async function renderIngredientList(container) {
         if (ing) openEditModal(ing);
       });
     });
+  }
+
+  async function saveCost(input) {
+    const ing = ingredients.find(i => String(i.id) === input.dataset.id);
+    if (!ing) return;
+    const unit_cost = storedCost(input.value, ing.base_unit);
+    if (unit_cost === null) {
+      input.classList.add('il-cost-input--invalid');
+      showToast('Enter the cost as a number, e.g. 12.50', 'error');
+      return;
+    }
+    input.classList.remove('il-cost-input--invalid');
+    if (Math.abs(unit_cost - (ing.unit_cost || 0)) < 1e-9) return;
+
+    const previous = ing.unit_cost;
+    ing.unit_cost = unit_cost;
+    try {
+      await updateIngredient(ing.id, { unit_cost });
+      input.value = shownCost(ing);
+      const summary = container.querySelector('#il-summary');
+      if (summary) summary.textContent = summaryText();
+      const count = container.querySelector('#il-missing-count');
+      if (count) count.textContent = ingredients.filter(needsCost).length || '';
+    } catch (err) {
+      ing.unit_cost = previous;
+      input.value = shownCost(ing);
+      showToast(err.message || 'Could not save that cost', 'error');
+    }
   }
 
   function openEditModal(ing) {
@@ -168,18 +264,18 @@ export async function renderIngredientList(container) {
         </div>
         <div class="il-edit-row">
           <div class="st-form-group" style="flex:1">
-            <label class="st-label" for="il-edit-cost">Unit Cost ($)</label>
-            <input type="number" id="il-edit-cost" class="input" inputmode="decimal" value="${ing.unit_cost || 0}" min="0" step="0.01">
+            <label class="st-label" for="il-edit-cost">Cost ($ per <span id="il-edit-cost-unit">${escapeHtml(priceUnit(ing.base_unit).unit)}</span>)</label>
+            <input type="text" id="il-edit-cost" class="input" inputmode="decimal" autocomplete="off" value="${escapeHtml(shownCost(ing))}" placeholder="0.00">
           </div>
           <div class="st-form-group" style="flex:1">
-            <label class="st-label" for="il-edit-unit">Base Unit</label>
-            <input type="text" id="il-edit-unit" class="input" value="${escapeHtml(ing.base_unit || '')}" placeholder="g, kg, ml...">
+            <label class="st-label" for="il-edit-unit">Recipe unit</label>
+            <input type="text" id="il-edit-unit" class="input" value="${escapeHtml(ing.base_unit || '')}" placeholder="g, ml, each...">
           </div>
         </div>
         <div class="st-form-group">
           <label class="st-label" for="il-edit-cat">Category</label>
           <select id="il-edit-cat" class="input">
-            ${CATEGORIES.map(c => `<option value="${c}"${(ing.category || 'other') === c ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+            ${INGREDIENT_CATEGORIES.map(c => `<option value="${c.value}"${(ing.category || 'other') === c.value ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
           </select>
         </div>
         <div class="st-form-group">
@@ -212,6 +308,12 @@ export async function renderIngredientList(container) {
 
     cancelBtn.addEventListener('click', closeModal);
 
+    // The cost is per kg for a gram ingredient, per L for ml, else per unit.
+    const unitField = overlay.querySelector('#il-edit-unit');
+    unitField.addEventListener('input', () => {
+      overlay.querySelector('#il-edit-cost-unit').textContent = priceUnit(unitField.value).unit;
+    });
+
     // Allergen toggle handler
     const allergenGrid = overlay.querySelector('#il-allergen-toggles');
     if (allergenGrid) {
@@ -234,12 +336,16 @@ export async function renderIngredientList(container) {
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = overlay.querySelector('#il-edit-name').value.trim();
-      const unit_cost = parseFloat(overlay.querySelector('#il-edit-cost').value) || 0;
       const base_unit = overlay.querySelector('#il-edit-unit').value.trim();
+      const unit_cost = storedCost(overlay.querySelector('#il-edit-cost').value, base_unit || ing.base_unit);
       const category = overlay.querySelector('#il-edit-cat').value;
 
       if (!name) {
         showToast('Name is required', 'error');
+        return;
+      }
+      if (unit_cost === null) {
+        showToast('Enter the cost as a number, e.g. 12.50', 'error');
         return;
       }
 
@@ -250,7 +356,7 @@ export async function renderIngredientList(container) {
         await load();
       } catch (err) {
         console.warn('Update ingredient failed:', err);
-        showToast('Could not update ingredient. Please try again.', 'error');
+        showToast(err.message || 'Could not update ingredient. Please try again.', 'error');
       }
     });
   }

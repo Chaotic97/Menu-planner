@@ -4,6 +4,7 @@ import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { openDrawerWithPrompt } from '../components/chatDrawer.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr, addDays } from '../utils/dates.js';
 
 const PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
 
@@ -17,14 +18,8 @@ function getDateBucket(dateStr, today) {
   if (!dateStr) return 'no_date';
   if (dateStr < today) return 'overdue';
   if (dateStr === today) return 'today';
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().slice(0, 10);
-  if (dateStr === tomorrowStr) return 'tomorrow';
-  const weekEnd = new Date();
-  weekEnd.setDate(weekEnd.getDate() + 7);
-  const weekEndStr = weekEnd.toISOString().slice(0, 10);
-  if (dateStr <= weekEndStr) return 'this_week';
+  if (dateStr === addDays(today, 1)) return 'tomorrow';
+  if (dateStr <= addDays(today, 7)) return 'this_week';
   return 'later';
 }
 
@@ -83,12 +78,13 @@ export async function renderTodoView(container, menuId) {
     const isCompleted = task.completed;
     const priorityClass = `td-priority-${task.priority || 'medium'}`;
     const dueBadge = task.due_date
-      ? `<span class="td-badge td-badge-due ${getDateBucket(task.due_date, new Date().toISOString().slice(0, 10)) === 'overdue' && !isCompleted ? 'td-badge-overdue' : ''}">${escapeHtml(formatDate(task.due_date))}${task.due_time ? ' ' + escapeHtml(task.due_time) : ''}</span>`
+      ? `<span class="td-badge td-badge-due ${getDateBucket(task.due_date, todayStr()) === 'overdue' && !isCompleted ? 'td-badge-overdue' : ''}">${escapeHtml(formatDate(task.due_date))}${task.due_time ? ' ' + escapeHtml(task.due_time) : ''}</span>`
       : '';
     const menuBadge = task.menu_name
       ? `<span class="td-badge td-badge-menu">${escapeHtml(task.menu_name)}</span>`
       : '';
-    const descriptionLine = task.description
+    // Generated prep tasks often carry the dish name as both title and description.
+    const descriptionLine = task.description && task.description.trim().toLowerCase() !== String(task.title || '').trim().toLowerCase()
       ? `<div class="td-task-desc">${escapeHtml(task.description)}</div>`
       : '';
 
@@ -120,7 +116,7 @@ export async function renderTodoView(container, menuId) {
   }
 
   function renderGroupedByDate(taskList) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayStr();
     const buckets = {};
     for (const task of taskList) {
       const bucket = getDateBucket(task.due_date, today);

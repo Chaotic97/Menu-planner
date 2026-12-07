@@ -1,4 +1,5 @@
 import { getClientId } from './sync.js';
+import { todayStr } from './utils/dates.js';
 
 const BASE = '/api';
 
@@ -14,6 +15,11 @@ async function request(path, options = {}) {
     config.headers['X-Client-Id'] = getClientId();
   } catch {}
 
+  // Tell the server which calendar day it is in the kitchen, so "today" and
+  // "overdue" are judged in local time rather than the server's UTC clock.
+  config.headers['X-Client-Date'] = todayStr();
+  config.headers['X-Client-Time'] = new Date().toTimeString().slice(0, 5);
+
   if (config.body && typeof config.body === 'object' && !(config.body instanceof FormData)) {
     config.body = JSON.stringify(config.body);
   }
@@ -23,8 +29,17 @@ async function request(path, options = {}) {
     delete config.headers['Content-Type'];
   }
 
-  const timeout = options.timeout || 15000;
-  const res = await fetch(url, { ...config, signal: AbortSignal.timeout(timeout) });
+  // Uploads get longer: a phone photo over kitchen Wi-Fi can take a while.
+  const timeout = options.timeout || (options.body instanceof FormData ? 60000 : 15000);
+  let res;
+  try {
+    res = await fetch(url, { ...config, signal: AbortSignal.timeout(timeout) });
+  } catch (err) {
+    const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    throw new Error(timedOut
+      ? 'The server took too long to respond. Check your connection and try again.'
+      : 'Could not reach the server. Check your connection and try again.');
+  }
   if (res.status === 401) {
     window.location.hash = '#/login';
     window.location.reload();
@@ -69,6 +84,7 @@ export const getIngredients = (search, opts = {}) => {
 };
 export const createIngredient = (data) => request('/ingredients', { method: 'POST', body: data });
 export const updateIngredient = (id, data) => request(`/ingredients/${id}`, { method: 'PUT', body: data });
+export const clearIngredientStock = () => request('/ingredients/clear-stock', { method: 'POST' });
 export const updateIngredientAllergen = (id, data) => request(`/ingredients/${id}/allergens`, { method: 'POST', body: data });
 
 // Menus

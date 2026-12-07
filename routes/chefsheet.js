@@ -1,4 +1,5 @@
 const express = require('express');
+const { today } = require('../services/clock');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -32,7 +33,7 @@ router.post('/upload', uploadRateLimit, upload.single('photo'), asyncHandler(asy
   }
 
   const db = await getDb();
-  const sheetDate = req.body.date || new Date().toISOString().slice(0, 10);
+  const sheetDate = req.body.date || today();
 
   // Process and save photo
   const filename = await processPhoto(req.file.buffer);

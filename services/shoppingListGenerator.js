@@ -1,6 +1,46 @@
 const { getDb } = require('../db/database');
 const { convertUnits, convertWithDensity, normalizeUnit, round2 } = require('./costCalculator');
 
+// "Beef Bourguignon (800 g)" — one entry per dish that uses the ingredient.
+function describeUse(use) {
+  return `${use.dish} (${round2(use.quantity)}${use.unit ? ' ' + use.unit : ''})`;
+}
+
+// g -> kg and ml -> L once a quantity reaches 1000.
+function upscaleUnit(item) {
+  const norm = normalizeUnit(item.unit);
+  if (norm === 'g' && item.total_quantity >= 1000) {
+    item.total_quantity = round2(item.total_quantity / 1000);
+    item.unit = 'kg';
+  } else if (norm === 'ml' && item.total_quantity >= 1000) {
+    item.total_quantity = round2(item.total_quantity / 1000);
+    item.unit = 'L';
+  } else {
+    item.total_quantity = round2(item.total_quantity);
+  }
+}
+
+/**
+ * Scale a generated list in place: totals, costs, the per-dish breakdown and
+ * any quantities held in units that could not be added to the total.
+ */
+function scaleShoppingList(result, factor) {
+  for (const group of result.groups) {
+    for (const item of group.items) {
+      item.total_quantity = item.total_quantity * factor;
+      upscaleUnit(item);
+      if (item.estimated_cost !== null) item.estimated_cost = round2(item.estimated_cost * factor);
+      for (const use of item.uses) use.quantity = round2(use.quantity * factor);
+      item.used_in = item.uses.map(describeUse);
+      if (item.mixed_units) {
+        for (const m of item.mixed_units) m.quantity = round2(m.quantity * factor);
+      }
+    }
+  }
+  result.total_estimated_cost = round2(result.total_estimated_cost * factor);
+  return result;
+}
+
 async function generateShoppingList(menuId) {
   const db = await getDb();
 
@@ -19,6 +59,7 @@ async function generateShoppingList(menuId) {
       i.base_unit,
       i.category,
       i.g_per_ml,
+      i.in_stock,
       d.name AS dish_name
     FROM menu_dishes md
     JOIN dishes d ON d.id = md.dish_id
@@ -44,7 +85,8 @@ async function generateShoppingList(menuId) {
         unit_cost: row.unit_cost,
         base_unit: row.base_unit,
         g_per_ml: row.g_per_ml,
-        used_in: [],
+        in_stock: !!row.in_stock,
+        uses: [],
       };
     }
 
@@ -64,21 +106,12 @@ async function generateShoppingList(menuId) {
       entry.mixed_units.push({ quantity: adjustedQty, unit: row.unit, dish: row.dish_name });
     }
 
-    entry.used_in.push(`${row.dish_name} (${adjustedQty}${row.unit})`);
+    entry.uses.push({ dish: row.dish_name, quantity: adjustedQty, unit: row.unit });
   }
 
   // Auto-upscale units (g -> kg when >1000, ml -> L when >1000)
   for (const item of Object.values(aggregated)) {
-    const norm = normalizeUnit(item.unit);
-    if (norm === 'g' && item.total_quantity >= 1000) {
-      item.total_quantity = round2(item.total_quantity / 1000);
-      item.unit = 'kg';
-    } else if (norm === 'ml' && item.total_quantity >= 1000) {
-      item.total_quantity = round2(item.total_quantity / 1000);
-      item.unit = 'l';
-    } else {
-      item.total_quantity = round2(item.total_quantity);
-    }
+    upscaleUnit(item);
   }
 
   // Calculate estimated costs
@@ -110,7 +143,9 @@ async function generateShoppingList(menuId) {
       total_quantity: item.total_quantity,
       unit: item.unit,
       estimated_cost: item.estimated_cost,
-      used_in: item.used_in,
+      in_stock: item.in_stock,
+      uses: item.uses,
+      used_in: item.uses.map(describeUse),
     };
     if (item.mixed_units) entry.mixed_units = item.mixed_units;
     groups[cat].push(entry);
@@ -128,7 +163,7 @@ async function generateShoppingList(menuId) {
   const portionsRow = await db.prepare(`
     SELECT COALESCE(SUM(md.servings * COALESCE(d.batch_yield, 1)), 0) AS total_portions
     FROM menu_dishes md
-    JOIN dishes d ON d.id = md.dish_id
+    JOIN dishes d ON d.id = md.dish_id AND d.deleted_at IS NULL
     WHERE md.menu_id = ?
   `).get(menuId);
 
@@ -143,4 +178,4 @@ async function generateShoppingList(menuId) {
   };
 }
 
-module.exports = { generateShoppingList };
+module.exports = { generateShoppingList, scaleShoppingList };

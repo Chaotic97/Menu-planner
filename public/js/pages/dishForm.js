@@ -7,7 +7,7 @@ import { CATEGORIES } from '../data/categories.js';
 import { UNITS } from '../data/units.js';
 import { loadAllergenKeywords, detectAllergensClient, ALLERGEN_INFO } from '../data/allergenKeywords.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
-import { convertUnit as rawConvert, compatibleUnits, convertWithDensity as rawConvertDensity, allCompatibleUnits } from '../utils/unitConversion.js';
+import { convertUnit as rawConvert, compatibleUnits, convertWithDensity as rawConvertDensity, allCompatibleUnits, autoNormalize } from '../utils/unitConversion.js';
 import { ALLERGEN_LIST, capitalize } from '../data/allergens.js';
 import { loadingHTML } from '../utils/loadingState.js';
 
@@ -82,7 +82,7 @@ function updateDirectionSubtitles(container) {
   if (prepEl) {
     prepEl.textContent = prepCount ? `${prepCount} step${prepCount !== 1 ? 's' : ''}` : '';
   }
-  const svcCount = container.querySelectorAll('#service-directions-list .dir-step-row').length;
+  const svcCount = container.querySelectorAll('#service-directions-list .svc-dir-step-row').length;
   const svcEl = container.querySelector('#section-svc-directions .collapsible-section__subtitle');
   if (svcEl) {
     svcEl.textContent = svcCount ? `${svcCount} step${svcCount !== 1 ? 's' : ''}` : '';
@@ -276,9 +276,15 @@ function setupIngredientHandlers(ctx) {
       const converterEl = row.querySelector('.ing-converter');
       if (!converterEl) return;
 
-      if (converterEl.style.display !== 'none' && converterEl.innerHTML) {
+      const closeConverter = () => {
+        if (converterEl._listeners) converterEl._listeners.abort();
+        converterEl._listeners = null;
         converterEl.style.display = 'none';
         converterEl.innerHTML = '';
+      };
+
+      if (converterEl.style.display !== 'none' && converterEl.innerHTML) {
+        closeConverter();
         return;
       }
 
@@ -297,7 +303,7 @@ function setupIngredientHandlers(ctx) {
 
       converterEl.innerHTML = `
         <div class="ing-converter-inner">
-          <span class="ing-converter-label">Convert <strong>${fromQty || '?'} ${fromUnit}</strong> to:</span>
+          <span class="ing-converter-label">Convert <strong>${fromQty || '?'} ${escapeHtml(fromUnit)}</strong> to:</span>
           <select class="input ing-converter-target" style="flex:0 0 auto;min-width:80px;">
             ${compat.map(u => {
               const isCross = !sameCat.has(u);
@@ -324,8 +330,10 @@ function setupIngredientHandlers(ctx) {
         resultSpan.innerHTML = r !== null ? `= <strong>${r} ${to}</strong>${isCross ? ' <span class="ing-converter-density-tag">density</span>' : ''}` : '—';
       }
 
+      if (converterEl._listeners) converterEl._listeners.abort();
+      converterEl._listeners = new AbortController();
       targetSel.addEventListener('change', updateResult);
-      row.querySelector('.ing-qty').addEventListener('input', updateResult);
+      row.querySelector('.ing-qty').addEventListener('input', updateResult, { signal: converterEl._listeners.signal });
 
       applyBtn.addEventListener('click', () => {
         const qty = parseFloat(row.querySelector('.ing-qty').value) || 0;
@@ -337,15 +345,12 @@ function setupIngredientHandlers(ctx) {
         const newCompat = allCompatibleUnits(to, gPerMl);
         btn.disabled = !newCompat.length;
         btn.style.opacity = newCompat.length ? '' : '0.35';
-        converterEl.style.display = 'none';
-        converterEl.innerHTML = '';
+        closeConverter();
+        row.querySelector('.ing-unit').dispatchEvent(new Event('change', { bubbles: true }));
         showToast(`Converted: ${qty} ${fromUnit} \u2192 ${r} ${to}`);
       });
 
-      cancelBtn.addEventListener('click', () => {
-        converterEl.style.display = 'none';
-        converterEl.innerHTML = '';
-      });
+      cancelBtn.addEventListener('click', closeConverter);
     }
   });
 
@@ -454,7 +459,7 @@ function setupComponentHandlers(ctx) {
     }
   });
 
-  setupComponentDragDrop(componentsList);
+  setupRowDragDrop(componentsList, '.component-row');
 }
 
 /** Wire up prep and service direction add/remove, drag-drop, and AI cleanup */
@@ -543,8 +548,7 @@ function setupDirectionHandlers(ctx) {
                   try {
                     await aiUndo(confirmResult.undoId);
                     showToast('Directions restored', 'success');
-                    const { renderDishForm } = await import('./dishForm.js');
-                    renderDishForm(container.parentElement || container, dish.id);
+                    renderDishForm(container, dish.id);
                   } catch (err) {
                     console.warn('Undo AI cleanup failed:', err);
                     showToast('Could not undo changes. Please try again.', 'error');
@@ -552,8 +556,7 @@ function setupDirectionHandlers(ctx) {
                 },
               } : undefined);
 
-              const { renderDishForm } = await import('./dishForm.js');
-              renderDishForm(container.parentElement || container, dish.id);
+              renderDishForm(container, dish.id);
             } else {
               showToast(confirmResult.response || 'Failed to apply', 'error');
             }
@@ -578,7 +581,7 @@ function setupDirectionHandlers(ctx) {
     });
   }
 
-  setupDirectionDragDrop(directionsList);
+  setupRowDragDrop(directionsList, '.dir-step-row, .dir-section-row');
 
   // Service Directions
   container.querySelector('#add-svc-direction-step').addEventListener('click', () => {
@@ -613,7 +616,7 @@ function setupDirectionHandlers(ctx) {
     }
   });
 
-  setupServiceDirectionDragDrop(svcDirectionsList);
+  setupRowDragDrop(svcDirectionsList, '.svc-dir-step-row, .svc-dir-section-row');
 }
 
 /** Collect all form data from the DOM and return a data object ready for API */
@@ -731,6 +734,7 @@ function setupFormSubmit(ctx) {
     submitBtns.forEach(b => { b.disabled = true; b.dataset.origText = b.textContent; b.textContent = 'Saving\u2026'; });
 
     const data = collectFormData(ctx);
+    let photoFailed = false;
 
     try {
       if (isEdit) {
@@ -742,15 +746,21 @@ function setupFormSubmit(ctx) {
         if (file) {
           const formData = new FormData();
           formData.append('photo', file);
-          await uploadDishPhoto(result.id, formData);
+          try {
+            await uploadDishPhoto(result.id, formData);
+          } catch (photoErr) {
+            console.warn('Photo upload failed:', photoErr);
+            photoFailed = true;
+          }
         }
         for (const allergen of manualAllergens) {
           try {
             await updateDishAllergen(result.id, { allergen, action: 'add' });
           } catch {}
         }
-        showToast('Dish created');
+        showToast(photoFailed ? 'Dish created, but the photo did not upload. Open the dish to add it again.' : 'Dish created', photoFailed ? 'warning' : 'success', photoFailed ? 7000 : undefined);
       }
+      ctx.saved = true;
       const savedBackTo = sessionStorage.getItem('dishNav_backTo');
       if (savedBackTo) {
         sessionStorage.removeItem('dishNav_backTo');
@@ -761,7 +771,7 @@ function setupFormSubmit(ctx) {
     } catch (err) {
       submitBtns.forEach(b => { b.disabled = false; b.textContent = b.dataset.origText || (isEdit ? 'Save Changes' : 'Create Dish'); });
       console.warn('Save dish failed:', err);
-      showToast('Could not save dish. Please try again.', 'error');
+      showToast(`Could not save dish. ${err && err.message ? err.message : 'Please try again.'}`, 'error', 6000);
     }
   });
 }
@@ -781,6 +791,57 @@ function setupSyncListener(isEdit, dishId) {
   window.addEventListener('sync:dish_updated', onUpdate);
   const cleanup = () => {
     window.removeEventListener('sync:dish_updated', onUpdate);
+    window.removeEventListener('hashchange', cleanup);
+  };
+  window.addEventListener('hashchange', cleanup);
+}
+
+/**
+ * Ask before throwing away edits: on in-app links (Back, Cancel, the nav) and
+ * on reload / tab close. Saving navigates by setting the hash, which is not
+ * intercepted.
+ */
+function setupUnsavedGuard(ctx) {
+  const { container, form } = ctx;
+  let dirty = false;
+
+  const markDirty = (e) => {
+    if (e.target && e.target.id === 'df-scale-input') return; // preview only
+    dirty = true;
+  };
+  const onFormClick = (e) => {
+    const btn = e.target.closest('button');
+    if (!btn || btn.type === 'submit') return;
+    if (btn.closest('.collapsible-section__header') || btn.classList.contains('ing-cost-toggle')) return;
+    dirty = true;
+  };
+  form.addEventListener('input', markDirty);
+  form.addEventListener('change', markDirty);
+  form.addEventListener('click', onFormClick);
+
+  const onLinkClick = (e) => {
+    if (!dirty || ctx.saved) return;
+    const link = e.target.closest('a[href^="#/"]');
+    if (!link || link.target === '_blank') return;
+    if (!window.confirm('Leave without saving? Your changes to this dish will be lost.')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  const onBeforeUnload = (e) => {
+    if (!dirty || ctx.saved) return;
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  document.addEventListener('click', onLinkClick, true);
+  window.addEventListener('beforeunload', onBeforeUnload);
+
+  const cleanup = () => {
+    // The form re-renders in place after an AI clean-up; only let go once it
+    // has really left the page.
+    if (container.contains(form) && /^#\/dishes\/(new|\d+\/edit)/.test(window.location.hash)) return;
+    document.removeEventListener('click', onLinkClick, true);
+    window.removeEventListener('beforeunload', onBeforeUnload);
     window.removeEventListener('hashchange', cleanup);
   };
   window.addEventListener('hashchange', cleanup);
@@ -924,7 +985,7 @@ export async function renderDishForm(container, dishId) {
 
   container.innerHTML = `
     <div class="page-header">
-      <a href="${backTo}" class="btn btn-back">&larr; Back</a>
+      <a href="${escapeHtml(backTo)}" class="btn btn-back">&larr; Back</a>
       <h1>${isEdit ? 'Edit Dish' : 'New Dish'}</h1>
       <div class="header-actions">
         ${isEdit ? '<button type="button" id="header-save-btn" class="btn btn-primary">Save Changes</button>' : ''}
@@ -932,8 +993,10 @@ export async function renderDishForm(container, dishId) {
       </div>
     </div>
     ${importedData ? `
-      <div style="padding:12px 16px; background:#e8f5e9; border-radius:var(--radius-sm); margin-bottom:16px; font-size:0.9rem;">
-        Imported from: <a href="${escapeHtml(importedData.source_url)}" target="_blank" rel="noopener">${escapeHtml(importedData.source_url)}</a>.
+      <div class="df-import-note">
+        ${/^https?:\/\//i.test(importedData.source_url || '')
+          ? `Imported from <a href="${escapeHtml(importedData.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(importedData.source_url)}</a>.`
+          : 'Imported recipe.'}
         Review the details below and save when ready.
       </div>
     ` : ''}
@@ -1147,7 +1210,7 @@ export async function renderDishForm(container, dishId) {
 
       <div class="form-actions">
         <button type="submit" class="btn btn-primary btn-lg">${isEdit ? 'Save Changes' : 'Create Dish'}</button>
-        <a href="#/dishes" class="btn btn-lg">Cancel</a>
+        <a href="${escapeHtml(backTo)}" class="btn btn-lg">Cancel</a>
       </div>
     </form>
   `;
@@ -1192,11 +1255,12 @@ export async function renderDishForm(container, dishId) {
 
   setupPhotoHandlers(ctx);
   setupIngredientHandlers(ctx);
-  setupIngredientDragDrop(ingredientsList);
+  setupRowDragDrop(ingredientsList, '.ingredient-row, .section-header-row');
   setupSubstitutionAndAllergenHandlers(ctx);
   setupComponentHandlers(ctx);
   setupDirectionHandlers(ctx);
   setupFormSubmit(ctx);
+  setupUnsavedGuard(ctx);
   setupSyncListener(isEdit, dishId);
   setupFormScaling(ctx);
 }
@@ -1209,14 +1273,6 @@ function setupFormScaling(ctx) {
   if (!scaleInput) return;
 
   const batchYield = (dish && dish.batch_yield) || 1;
-
-  function autoNormalize(qty, unit) {
-    if (unit === 'g' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'kg' };
-    if (unit === 'kg' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'g' };
-    if (unit === 'ml' && qty >= 1000) return { qty: Math.round(qty / 100) / 10, unit: 'L' };
-    if (unit === 'L' && qty < 0.1 && qty > 0) return { qty: Math.round(qty * 10000) / 10, unit: 'ml' };
-    return { qty: Math.round(qty * 100) / 100, unit };
-  }
 
   function updateOverlays() {
     const targetPortions = parseFloat(scaleInput.value);
@@ -1266,8 +1322,8 @@ function setupFormScaling(ctx) {
 function sectionHeaderRow(header, index) {
   const label = header ? escapeHtml(header.label || '') : '';
   return `
-    <div class="section-header-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">⠿</span>
+    <div class="section-header-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <div class="section-header-input-wrap">
         <input type="text" class="input section-header-label" placeholder="Section name (e.g. For the marinade)" value="${label}">
       </div>
@@ -1276,14 +1332,28 @@ function sectionHeaderRow(header, index) {
   `;
 }
 
+/**
+ * <option>s for a unit dropdown. Imported and AI-created rows can carry units
+ * the list does not have ("clove", "l"): match case-insensitively, and
+ * otherwise keep the unit as its own option rather than falling back to "g".
+ */
+function unitOptions(selected) {
+  const wanted = String(selected || '').trim();
+  const match = UNITS.find(u => u.value.toLowerCase() === wanted.toLowerCase());
+  const extra = !match && wanted
+    ? `<option value="${escapeHtml(wanted)}" selected>${escapeHtml(wanted)}</option>`
+    : '';
+  return extra + UNITS.map(u => `<option value="${u.value}" ${match && match.value === u.value ? 'selected' : ''}>${u.label}</option>`).join('');
+}
+
 function ingredientRow(ing, index) {
   const currentUnit = ing?.unit || 'g';
   const gPerMl = ing?.g_per_ml || null;
   const compat = allCompatibleUnits(currentUnit, gPerMl);
   const canConvert = compat.length > 0;
   return `
-    <div class="ingredient-row${ing && (ing.unit_cost || gPerMl) ? ' cost-open' : ''}" data-index="${index}" draggable="true"${gPerMl ? ` data-g-per-ml="${gPerMl}"` : ''}>
-      <span class="drag-handle" title="Drag to reorder">⠿</span>
+    <div class="ingredient-row${ing && (ing.unit_cost || gPerMl) ? ' cost-open' : ''}" data-index="${index}"${gPerMl ? ` data-g-per-ml="${gPerMl}"` : ''}>
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <div class="ing-main-controls">
         <div class="ing-field ing-name-field">
           <input type="text" class="input ing-name" placeholder="Ingredient name" value="${escapeHtml(ing ? ing.ingredient_name : '')}">
@@ -1293,11 +1363,11 @@ function ingredientRow(ing, index) {
         </div>
         <div class="ing-field ing-unit-field">
           <select class="input ing-unit">
-            ${UNITS.map(u => `<option value="${u.value}" ${ing && ing.unit === u.value ? 'selected' : ''}>${u.label}</option>`).join('')}
+            ${unitOptions(currentUnit)}
           </select>
         </div>
         <button type="button" class="btn btn-icon ing-convert-btn" title="Convert unit"
-                ${!canConvert ? 'disabled style="opacity:0.35;cursor:not-allowed;"' : ''}>⇄</button>
+                ${!canConvert ? 'disabled style="opacity:0.35;cursor:not-allowed;"' : ''}>${CONVERT_SVG}</button>
         <div class="ing-field ing-prep-field">
           <input type="text" class="input ing-prep" placeholder="Prep note (e.g., dice, marinate 24hr)" value="${escapeHtml(ing ? ing.prep_note : '')}">
         </div>
@@ -1310,9 +1380,9 @@ function ingredientRow(ing, index) {
                value="${ing && ing.unit_cost ? ing.unit_cost : ''}">
         <span class="ing-cost-label">per</span>
         <select class="input ing-base-unit">
-          ${UNITS.map(u => `<option value="${u.value}" ${(ing && ing.base_unit ? ing.base_unit : currentUnit) === u.value ? 'selected' : ''}>${u.label}</option>`).join('')}
+          ${unitOptions(ing && ing.base_unit ? ing.base_unit : currentUnit)}
         </select>
-        <span class="ing-cost-hint">${ing && ing.unit_cost ? `$${ing.unit_cost}/${ing.base_unit}` : 'No cost set'}</span>
+        <span class="ing-cost-hint">${ing && ing.unit_cost ? `$${ing.unit_cost}/${escapeHtml(ing.base_unit || '')}` : 'No cost set'}</span>
         <span class="ing-cost-label" style="margin-left:8px;">Density:</span>
         <input type="number" class="input ing-density" placeholder="g/ml" step="0.01" min="0"
                value="${gPerMl || ''}" style="width:70px;" title="Density in g/ml (for weight↔volume conversion)">
@@ -1326,8 +1396,8 @@ function ingredientRow(ing, index) {
 function componentRow(comp, index) {
   const name = comp ? escapeHtml(comp.name || '') : '';
   return `
-    <div class="component-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">&#11835;</span>
+    <div class="component-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <input type="text" class="input comp-name" placeholder="e.g. brioche croutons" value="${name}">
       <button type="button" class="btn btn-icon remove-component" title="Remove">&times;</button>
     </div>
@@ -1376,7 +1446,7 @@ function renderCostBreakdown(dish) {
   for (const item of dish.cost.lineItems) {
     html += `<div class="cost-row">
       <span>${escapeHtml(item.ingredient)}</span>
-      <span>${item.quantity} ${item.unit}</span>
+      <span>${item.quantity} ${escapeHtml(item.unit || '')}</span>
       <span>${item.cost !== null ? '$' + item.cost.toFixed(2) : (item.warning ? escapeHtml(item.warning) : 'N/A')}</span>
     </div>`;
   }
@@ -1433,232 +1503,111 @@ function renderCostBreakdown(dish) {
   return html;
 }
 
-// ── Drag-and-drop for ingredient + section rows ───────────────────────────────
+// ── Drag to reorder (ingredients, components and both direction lists) ───────
 
-function setupIngredientDragDrop(list) {
-  let dragSrc = null;
+const GRIP_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3" r="1.3"/><circle cx="11" cy="3" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="13" r="1.3"/><circle cx="11" cy="13" r="1.3"/></svg>';
+const CONVERT_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
 
-  // ── HTML5 Drag API ──
+/**
+ * Reorder rows by dragging their handle, with the mouse or by touch.
+ * A row is only draggable while its handle is held, so text inside the row's
+ * inputs can still be selected with the mouse.
+ */
+function setupRowDragDrop(list, rowSelector) {
+  let dragRow = null;
+
+  const clearMarks = () => {
+    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
+  };
+  const rowAt = (y) => [...list.querySelectorAll(rowSelector)].find(r => {
+    if (r === dragRow) return false;
+    const rect = r.getBoundingClientRect();
+    return y >= rect.top && y <= rect.bottom;
+  });
+  const isUpperHalf = (row, y) => {
+    const rect = row.getBoundingClientRect();
+    return y < rect.top + rect.height / 2;
+  };
+  const mark = (y) => {
+    clearMarks();
+    const target = rowAt(y);
+    if (target) target.classList.add(isUpperHalf(target, y) ? 'drop-above' : 'drop-below');
+  };
+  const dropAt = (y) => {
+    const target = rowAt(y);
+    clearMarks();
+    if (!target || !dragRow) return;
+    if (isUpperHalf(target, y)) list.insertBefore(dragRow, target);
+    else target.after(dragRow);
+    list.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const finish = () => {
+    if (dragRow) {
+      dragRow.classList.remove('dragging');
+      dragRow.draggable = false;
+    }
+    clearMarks();
+    dragRow = null;
+  };
+
+  // Mouse (HTML5 drag API)
+  list.addEventListener('mousedown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    const row = handle && handle.closest(rowSelector);
+    if (row) row.draggable = true;
+  });
+  list.addEventListener('mouseup', () => {
+    if (!dragRow) list.querySelectorAll('[draggable="true"]').forEach(r => { r.draggable = false; });
+  });
   list.addEventListener('dragstart', (e) => {
-    const row = e.target.closest('.ingredient-row, .section-header-row');
-    if (!row) return;
-    dragSrc = row;
-    // Delay adding class so the drag ghost captures the un-dimmed look
+    const row = e.target.closest ? e.target.closest(rowSelector) : null;
+    if (!row || !row.draggable) return;
+    dragRow = row;
+    // Delay the class so the drag ghost captures the un-dimmed row.
     setTimeout(() => row.classList.add('dragging'), 0);
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', ''); // required for Firefox
   });
-
   list.addEventListener('dragover', (e) => {
+    if (!dragRow) return;
     e.preventDefault();
-    const target = e.target.closest('.ingredient-row, .section-header-row');
-    if (!target || target === dragSrc) return;
-
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-      el.classList.remove('drop-above', 'drop-below');
-    });
-
-    const rect = target.getBoundingClientRect();
-    if (e.clientY < rect.top + rect.height / 2) {
-      target.classList.add('drop-above');
-    } else {
-      target.classList.add('drop-below');
-    }
     e.dataTransfer.dropEffect = 'move';
+    mark(e.clientY);
   });
-
   list.addEventListener('dragleave', (e) => {
-    // Only clear when leaving the list entirely
-    if (!list.contains(e.relatedTarget)) {
-      list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-        el.classList.remove('drop-above', 'drop-below');
-      });
-    }
+    if (!list.contains(e.relatedTarget)) clearMarks();
   });
-
   list.addEventListener('drop', (e) => {
+    if (!dragRow) return;
     e.preventDefault();
-    const target = e.target.closest('.ingredient-row, .section-header-row');
-
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-      el.classList.remove('drop-above', 'drop-below');
-    });
-
-    if (!target || !dragSrc || target === dragSrc) return;
-
-    const rect = target.getBoundingClientRect();
-    if (e.clientY < rect.top + rect.height / 2) {
-      list.insertBefore(dragSrc, target);
-    } else {
-      target.after(dragSrc);
-    }
+    dropAt(e.clientY);
   });
+  list.addEventListener('dragend', finish);
 
-  list.addEventListener('dragend', () => {
-    if (dragSrc) dragSrc.classList.remove('dragging');
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-      el.classList.remove('drop-above', 'drop-below');
-    });
-    dragSrc = null;
-  });
-
-  // ── Touch drag (handle only) ──
-  let touchRow = null;
-
+  // Touch (handle only)
   list.addEventListener('touchstart', (e) => {
     const handle = e.target.closest('.drag-handle');
-    if (!handle) return;
-    const row = handle.closest('.ingredient-row, .section-header-row');
+    const row = handle && handle.closest(rowSelector);
     if (!row) return;
-    touchRow = row;
+    dragRow = row;
     row.classList.add('dragging');
     e.preventDefault();
   }, { passive: false });
-
   list.addEventListener('touchmove', (e) => {
-    if (!touchRow) return;
+    if (!dragRow) return;
     e.preventDefault();
-
-    const touchY = e.touches[0].clientY;
-    const siblings = [...list.querySelectorAll('.ingredient-row, .section-header-row')]
-      .filter(r => r !== touchRow);
-
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-      el.classList.remove('drop-above', 'drop-below');
-    });
-
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        if (touchY < rect.top + rect.height / 2) {
-          row.classList.add('drop-above');
-        } else {
-          row.classList.add('drop-below');
-        }
-        break;
-      }
-    }
+    const y = e.touches[0].clientY;
+    // Long lists: nudge the page when the finger nears the top or bottom edge.
+    if (y < 90) window.scrollBy(0, -14);
+    else if (y > window.innerHeight - 110) window.scrollBy(0, 14);
+    mark(y);
   }, { passive: false });
-
   list.addEventListener('touchend', (e) => {
-    if (!touchRow) return;
-
-    const touchY = e.changedTouches[0].clientY;
-    const siblings = [...list.querySelectorAll('.ingredient-row, .section-header-row')]
-      .filter(r => r !== touchRow);
-
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => {
-      el.classList.remove('drop-above', 'drop-below');
-    });
-
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        if (touchY < rect.top + rect.height / 2) {
-          list.insertBefore(touchRow, row);
-        } else {
-          row.after(touchRow);
-        }
-        break;
-      }
-    }
-
-    touchRow.classList.remove('dragging');
-    touchRow = null;
+    if (!dragRow) return;
+    dropAt(e.changedTouches[0].clientY);
+    finish();
   });
-}
-
-// ── Drag-and-drop for service component rows ──────────────────────────────────
-
-function setupComponentDragDrop(list) {
-  let dragSrc = null;
-
-  list.addEventListener('dragstart', (e) => {
-    const row = e.target.closest('.component-row');
-    if (!row) return;
-    dragSrc = row;
-    setTimeout(() => row.classList.add('dragging'), 0);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', '');
-  });
-
-  list.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    const target = e.target.closest('.component-row');
-    if (!target || target === dragSrc) return;
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    const rect = target.getBoundingClientRect();
-    target.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-    e.dataTransfer.dropEffect = 'move';
-  });
-
-  list.addEventListener('dragleave', (e) => {
-    if (!list.contains(e.relatedTarget)) {
-      list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    }
-  });
-
-  list.addEventListener('drop', (e) => {
-    e.preventDefault();
-    const target = e.target.closest('.component-row');
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    if (!target || !dragSrc || target === dragSrc) return;
-    const rect = target.getBoundingClientRect();
-    if (e.clientY < rect.top + rect.height / 2) {
-      list.insertBefore(dragSrc, target);
-    } else {
-      target.after(dragSrc);
-    }
-  });
-
-  list.addEventListener('dragend', () => {
-    if (dragSrc) dragSrc.classList.remove('dragging');
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    dragSrc = null;
-  });
-
-  // Touch support
-  let touchRow = null;
-  list.addEventListener('touchstart', (e) => {
-    const handle = e.target.closest('.drag-handle');
-    if (!handle) return;
-    touchRow = handle.closest('.component-row');
-    if (!touchRow) return;
-    touchRow.classList.add('dragging');
-    e.preventDefault();
-  }, { passive: false });
-
-  list.addEventListener('touchmove', (e) => {
-    if (!touchRow) return;
-    e.preventDefault();
-    const touchY = e.touches[0].clientY;
-    const siblings = [...list.querySelectorAll('.component-row')].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        row.classList.add(touchY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-        break;
-      }
-    }
-  }, { passive: false });
-
-  list.addEventListener('touchend', (e) => {
-    if (!touchRow) return;
-    const touchY = e.changedTouches[0].clientY;
-    const siblings = [...list.querySelectorAll('.component-row')].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        if (touchY < rect.top + rect.height / 2) list.insertBefore(touchRow, row);
-        else row.after(touchRow);
-        break;
-      }
-    }
-    touchRow.classList.remove('dragging');
-    touchRow = null;
-  });
+  list.addEventListener('touchcancel', finish);
 }
 
 // ── Direction step / section row templates ──────────────────────────────────
@@ -1666,8 +1615,8 @@ function setupComponentDragDrop(list) {
 function directionStepRow(d, index) {
   const text = d ? escapeHtml(d.text || '') : '';
   return `
-    <div class="dir-step-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">&#11835;</span>
+    <div class="dir-step-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <span class="dir-step-num"></span>
       <textarea class="input dir-text" rows="2" placeholder="Describe this step…">${text}</textarea>
       <button type="button" class="btn btn-icon remove-dir-step" title="Remove">&times;</button>
@@ -1678,8 +1627,8 @@ function directionStepRow(d, index) {
 function directionSectionRow(d, index) {
   const text = d ? escapeHtml(d.text || '') : '';
   return `
-    <div class="dir-section-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">&#11835;</span>
+    <div class="dir-section-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <div class="section-header-input-wrap">
         <input type="text" class="input dir-section-label" placeholder="Section name (e.g. For the sauce)" value="${text}">
       </div>
@@ -1688,107 +1637,13 @@ function directionSectionRow(d, index) {
   `;
 }
 
-// ── Drag-and-drop for direction rows ────────────────────────────────────────
-
-function setupDirectionDragDrop(list) {
-  const ROW_SEL = '.dir-step-row, .dir-section-row';
-  let dragSrc = null;
-
-  list.addEventListener('dragstart', (e) => {
-    const row = e.target.closest(ROW_SEL);
-    if (!row) return;
-    dragSrc = row;
-    setTimeout(() => row.classList.add('dragging'), 0);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', '');
-  });
-
-  list.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    const target = e.target.closest(ROW_SEL);
-    if (!target || target === dragSrc) return;
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    const rect = target.getBoundingClientRect();
-    target.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-    e.dataTransfer.dropEffect = 'move';
-  });
-
-  list.addEventListener('dragleave', (e) => {
-    if (!list.contains(e.relatedTarget)) {
-      list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    }
-  });
-
-  list.addEventListener('drop', (e) => {
-    e.preventDefault();
-    const target = e.target.closest(ROW_SEL);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    if (!target || !dragSrc || target === dragSrc) return;
-    const rect = target.getBoundingClientRect();
-    if (e.clientY < rect.top + rect.height / 2) {
-      list.insertBefore(dragSrc, target);
-    } else {
-      target.after(dragSrc);
-    }
-  });
-
-  list.addEventListener('dragend', () => {
-    if (dragSrc) dragSrc.classList.remove('dragging');
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    dragSrc = null;
-  });
-
-  // Touch support
-  let touchRow = null;
-  list.addEventListener('touchstart', (e) => {
-    const handle = e.target.closest('.drag-handle');
-    if (!handle) return;
-    touchRow = handle.closest(ROW_SEL);
-    if (!touchRow) return;
-    touchRow.classList.add('dragging');
-    e.preventDefault();
-  }, { passive: false });
-
-  list.addEventListener('touchmove', (e) => {
-    if (!touchRow) return;
-    e.preventDefault();
-    const touchY = e.touches[0].clientY;
-    const siblings = [...list.querySelectorAll(ROW_SEL)].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        row.classList.add(touchY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-        break;
-      }
-    }
-  }, { passive: false });
-
-  list.addEventListener('touchend', (e) => {
-    if (!touchRow) return;
-    const touchY = e.changedTouches[0].clientY;
-    const siblings = [...list.querySelectorAll(ROW_SEL)].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        if (touchY < rect.top + rect.height / 2) list.insertBefore(touchRow, row);
-        else row.after(touchRow);
-        break;
-      }
-    }
-    touchRow.classList.remove('dragging');
-    touchRow = null;
-  });
-}
-
 // ── Service Direction step / section row templates ───────────────────────────
 
 function serviceDirectionStepRow(d, index) {
   const text = d ? escapeHtml(d.text || '') : '';
   return `
-    <div class="svc-dir-step-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">&#11835;</span>
+    <div class="svc-dir-step-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <span class="dir-step-num"></span>
       <textarea class="input svc-dir-text" rows="2" placeholder="Describe this service step…">${text}</textarea>
       <button type="button" class="btn btn-icon remove-svc-dir-step" title="Remove">&times;</button>
@@ -1799,106 +1654,12 @@ function serviceDirectionStepRow(d, index) {
 function serviceDirectionSectionRow(d, index) {
   const text = d ? escapeHtml(d.text || '') : '';
   return `
-    <div class="svc-dir-section-row" data-index="${index}" draggable="true">
-      <span class="drag-handle" title="Drag to reorder">&#11835;</span>
+    <div class="svc-dir-section-row" data-index="${index}">
+      <span class="drag-handle" title="Drag to reorder">${GRIP_SVG}</span>
       <div class="section-header-input-wrap">
         <input type="text" class="input svc-dir-section-label" placeholder="Section name (e.g. Plating)" value="${text}">
       </div>
       <button type="button" class="btn btn-icon remove-svc-dir-section" title="Remove section">&times;</button>
     </div>
   `;
-}
-
-// ── Drag-and-drop for service direction rows ─────────────────────────────────
-
-function setupServiceDirectionDragDrop(list) {
-  const ROW_SEL = '.svc-dir-step-row, .svc-dir-section-row';
-  let dragSrc = null;
-
-  list.addEventListener('dragstart', (e) => {
-    const row = e.target.closest(ROW_SEL);
-    if (!row) return;
-    dragSrc = row;
-    setTimeout(() => row.classList.add('dragging'), 0);
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', '');
-  });
-
-  list.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    const target = e.target.closest(ROW_SEL);
-    if (!target || target === dragSrc) return;
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    const rect = target.getBoundingClientRect();
-    target.classList.add(e.clientY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-    e.dataTransfer.dropEffect = 'move';
-  });
-
-  list.addEventListener('dragleave', (e) => {
-    if (!list.contains(e.relatedTarget)) {
-      list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    }
-  });
-
-  list.addEventListener('drop', (e) => {
-    e.preventDefault();
-    const target = e.target.closest(ROW_SEL);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    if (!target || !dragSrc || target === dragSrc) return;
-    const rect = target.getBoundingClientRect();
-    if (e.clientY < rect.top + rect.height / 2) {
-      list.insertBefore(dragSrc, target);
-    } else {
-      target.after(dragSrc);
-    }
-  });
-
-  list.addEventListener('dragend', () => {
-    if (dragSrc) dragSrc.classList.remove('dragging');
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    dragSrc = null;
-  });
-
-  // Touch support
-  let touchRow = null;
-  list.addEventListener('touchstart', (e) => {
-    const handle = e.target.closest('.drag-handle');
-    if (!handle) return;
-    touchRow = handle.closest(ROW_SEL);
-    if (!touchRow) return;
-    touchRow.classList.add('dragging');
-    e.preventDefault();
-  }, { passive: false });
-
-  list.addEventListener('touchmove', (e) => {
-    if (!touchRow) return;
-    e.preventDefault();
-    const touchY = e.touches[0].clientY;
-    const siblings = [...list.querySelectorAll(ROW_SEL)].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        row.classList.add(touchY < rect.top + rect.height / 2 ? 'drop-above' : 'drop-below');
-        break;
-      }
-    }
-  }, { passive: false });
-
-  list.addEventListener('touchend', (e) => {
-    if (!touchRow) return;
-    const touchY = e.changedTouches[0].clientY;
-    const siblings = [...list.querySelectorAll(ROW_SEL)].filter(r => r !== touchRow);
-    list.querySelectorAll('.drop-above, .drop-below').forEach(el => el.classList.remove('drop-above', 'drop-below'));
-    for (const row of siblings) {
-      const rect = row.getBoundingClientRect();
-      if (touchY >= rect.top && touchY <= rect.bottom) {
-        if (touchY < rect.top + rect.height / 2) list.insertBefore(touchRow, row);
-        else row.after(touchRow);
-        break;
-      }
-    }
-    touchRow.classList.remove('dragging');
-    touchRow = null;
-  });
 }

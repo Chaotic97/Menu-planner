@@ -5,6 +5,7 @@
  */
 
 const { getDb } = require('../../db/database');
+const { today, addDays: clockAddDays } = require('../clock');
 const { saveSnapshot } = require('./aiHistory');
 const { getDishAllergens, getDishAllergensBatch } = require('../allergenDetector');
 const { round2 } = require('../costCalculator');
@@ -1057,17 +1058,17 @@ const handlers = {
   },
 
   async create_task(input, opts) {
-    const today = new Date().toISOString().slice(0, 10);
+    const todayDate = today();
     const title = input.title;
     const priority = input.priority || 'medium';
-    const dueDate = input.due_date || today;
+    const dueDate = input.due_date || todayDate;
     const dueTime = input.due_time || null;
     const type = input.type || 'custom';
 
     if (opts.preview) {
       let desc = `Create task: "${title}"`;
       if (priority !== 'medium') desc += ` [${priority}]`;
-      if (dueDate !== today) desc += ` due ${dueDate}`;
+      if (dueDate !== todayDate) desc += ` due ${dueDate}`;
       if (dueTime) desc += ` at ${dueTime}`;
       return { description: desc, message: `I'll create a task: "${title}".` };
     }
@@ -1098,7 +1099,7 @@ const handlers = {
     let dishName = input.dish_name;
     if (!dishId && dishName) {
       const dish = await db.prepare(
-        "SELECT id, name FROM dishes WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1"
+        "SELECT id, name FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1"
       ).get(`%${dishName}%`);
       if (dish) { dishId = dish.id; dishName = dish.name; }
     }
@@ -1112,7 +1113,7 @@ const handlers = {
     let menuName = input.menu_name;
     if (!menuId && menuName) {
       const menu = await db.prepare(
-        "SELECT id, name FROM menus WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1"
+        "SELECT id, name FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1"
       ).get(`%${menuName}%`);
       if (menu) { menuId = menu.id; menuName = menu.name; }
     }
@@ -1138,7 +1139,7 @@ const handlers = {
     let courseName = input.course_name;
     if (courseName) {
       const course = await db.prepare(
-        "SELECT id, name FROM menu_courses WHERE menu_id = ? AND name LIKE ? LIMIT 1"
+        "SELECT id, name FROM menu_courses WHERE menu_id = ? AND name ILIKE ? LIMIT 1"
       ).get(menuId, `%${courseName}%`);
       if (course) {
         courseId = course.id;
@@ -1336,8 +1337,8 @@ const handlers = {
   },
 
   async add_service_note(input, opts) {
-    const today = new Date().toISOString().slice(0, 10);
-    const date = input.date || today;
+    const todayDate = today();
+    const date = input.date || todayDate;
     const shift = input.shift || 'all';
 
     if (opts.preview) {
@@ -1368,7 +1369,7 @@ const handlers = {
   async search_dishes(input, opts) {
     const db = await getDb();
     const dishes = await db.prepare(
-      "SELECT id, name, category, description FROM dishes WHERE deleted_at IS NULL AND (name LIKE ? OR description LIKE ?) ORDER BY name LIMIT 10"
+      "SELECT id, name, category, description FROM dishes WHERE deleted_at IS NULL AND (name ILIKE ? OR description ILIKE ?) ORDER BY name LIMIT 10"
     ).all(`%${input.query}%`, `%${input.query}%`);
 
     const message = dishes.length
@@ -1389,7 +1390,7 @@ const handlers = {
     if (input.dish_id) {
       dish = await db.prepare('SELECT * FROM dishes WHERE id = ? AND deleted_at IS NULL').get(input.dish_id);
     } else if (input.dish_name) {
-      dish = await db.prepare("SELECT * FROM dishes WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.dish_name}%`);
+      dish = await db.prepare("SELECT * FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.dish_name}%`);
     }
 
     if (!dish) {
@@ -1451,7 +1452,7 @@ const handlers = {
     if (input.menu_id) {
       menu = await db.prepare('SELECT * FROM menus WHERE id = ? AND deleted_at IS NULL').get(input.menu_id);
     } else if (input.menu_name) {
-      menu = await db.prepare("SELECT * FROM menus WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.menu_name}%`);
+      menu = await db.prepare("SELECT * FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.menu_name}%`);
     }
 
     if (!menu) {
@@ -1511,7 +1512,7 @@ const handlers = {
               COUNT(di.ingredient_id) as dish_count
        FROM ingredients i
        LEFT JOIN dish_ingredients di ON di.ingredient_id = i.id
-       WHERE i.name LIKE ?
+       WHERE i.name ILIKE ?
        GROUP BY i.id
        ORDER BY i.name LIMIT 20`
     ).all(`%${input.query}%`);
@@ -1537,10 +1538,10 @@ const handlers = {
     let sql = 'SELECT t.*, m.name as menu_name FROM tasks t LEFT JOIN menus m ON t.menu_id = m.id WHERE 1=1';
     const params = [];
 
-    if (input.query) { sql += ' AND t.title LIKE ?'; params.push(`%${input.query}%`); }
+    if (input.query) { sql += ' AND t.title ILIKE ?'; params.push(`%${input.query}%`); }
     if (input.type) { sql += ' AND t.type = ?'; params.push(input.type); }
     if (input.completed !== undefined) { sql += ' AND t.completed = ?'; params.push(input.completed ? 1 : 0); }
-    if (input.overdue) { sql += " AND t.due_date < CURRENT_DATE AND t.completed = 0"; }
+    if (input.overdue) { sql += ' AND t.due_date < ? AND t.completed = 0'; params.push(today()); }
 
     sql += ' ORDER BY t.due_date, t.priority LIMIT 20';
     const tasks = await db.prepare(sql).all(...params);
@@ -1553,7 +1554,7 @@ const handlers = {
 
     const parts = [`Found ${tasks.length} task(s):`];
     for (const t of tasks) {
-      const status = t.completed ? '[DONE]' : (t.due_date && t.due_date < new Date().toISOString().slice(0, 10) ? '[OVERDUE]' : '');
+      const status = t.completed ? '[DONE]' : (t.due_date && t.due_date < today() ? '[OVERDUE]' : '');
       const menu = t.menu_name ? ` (menu: ${t.menu_name})` : '';
       parts.push(`  - ${status} "${t.title}" [${t.priority}] ${t.type}${menu}${t.due_date ? ' due ' + t.due_date : ''}${t.due_time ? ' at ' + t.due_time : ''}`);
     }
@@ -1570,7 +1571,7 @@ const handlers = {
 
     if (input.date) { sql += ' AND date = ?'; params.push(input.date); }
     if (input.shift) { sql += ' AND shift = ?'; params.push(input.shift); }
-    if (input.query) { sql += ' AND (title LIKE ? OR content LIKE ?)'; params.push(`%${input.query}%`, `%${input.query}%`); }
+    if (input.query) { sql += ' AND (title ILIKE ? OR content ILIKE ?)'; params.push(`%${input.query}%`, `%${input.query}%`); }
 
     sql += ' ORDER BY date DESC, created_at DESC LIMIT 15';
     const notes = await db.prepare(sql).all(...params);
@@ -1598,7 +1599,7 @@ const handlers = {
     let menuName = input.menu_name;
 
     if (!menuId && menuName) {
-      const menu = await db.prepare("SELECT id, name FROM menus WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${menuName}%`);
+      const menu = await db.prepare("SELECT id, name FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${menuName}%`);
       if (menu) { menuId = menu.id; menuName = menu.name; }
     }
     if (menuId && !menuName) {
@@ -1610,32 +1611,22 @@ const handlers = {
       return { success: true, message: 'Menu not found.' };
     }
 
-    // Aggregate ingredients from all dishes on this menu
-    const items = await db.prepare(
-      `SELECT i.name, i.unit_cost, i.base_unit,
-              SUM(di.quantity * md.servings) as total_qty, di.unit
-       FROM menu_dishes md
-       JOIN dish_ingredients di ON di.dish_id = md.dish_id
-       JOIN ingredients i ON di.ingredient_id = i.id
-       JOIN dishes d ON md.dish_id = d.id
-       WHERE md.menu_id = ? AND d.deleted_at IS NULL
-       GROUP BY i.id
-       ORDER BY i.name`
-    ).all(menuId);
+    // Use the same generator as the Shopping page so quantities are
+    // unit-converted and costed identically (and the SQL is valid PostgreSQL).
+    const { generateShoppingList } = require('../shoppingListGenerator');
+    const list = await generateShoppingList(menuId);
+    const items = list ? list.groups.flatMap(g => g.items) : [];
 
     if (!items.length) {
       return { success: true, message: `Shopping list for "${menuName}" is empty (no dishes or no ingredients).` };
     }
 
-    let totalCost = 0;
-
     const parts = [`Shopping list for "${menuName}" (${items.length} items):`];
     for (const item of items) {
-      const cost = item.total_qty && item.unit_cost ? (item.total_qty * item.unit_cost).toFixed(2) : '?';
-      if (item.total_qty && item.unit_cost) totalCost += item.total_qty * item.unit_cost;
-      parts.push(`  - ${item.total_qty || '?'} ${item.unit || ''} ${item.name} — est. cost: ${cost}`);
+      const cost = item.estimated_cost !== null && item.estimated_cost !== undefined ? item.estimated_cost.toFixed(2) : '?';
+      parts.push(`  - ${item.total_quantity || '?'} ${item.unit || ''} ${item.ingredient} — est. cost: ${cost}`);
     }
-    parts.push(`\nEstimated total cost: ${totalCost.toFixed(2)}`);
+    parts.push(`\nEstimated total cost: ${list.total_estimated_cost.toFixed(2)}`);
 
     const message = parts.join('\n');
     if (opts.preview) return { description: `Shopping list for "${menuName}"`, message };
@@ -1650,7 +1641,7 @@ const handlers = {
     const ingredientCount = (await db.prepare('SELECT COUNT(*) as cnt FROM ingredients').get()).cnt;
     const taskTotal = (await db.prepare('SELECT COUNT(*) as cnt FROM tasks').get()).cnt;
     const taskPending = (await db.prepare('SELECT COUNT(*) as cnt FROM tasks WHERE completed = 0').get()).cnt;
-    const taskOverdue = (await db.prepare("SELECT COUNT(*) as cnt FROM tasks WHERE completed = 0 AND due_date < CURRENT_DATE").get()).cnt;
+    const taskOverdue = (await db.prepare("SELECT COUNT(*) as cnt FROM tasks WHERE completed = 0 AND due_date < ?").get(today())).cnt;
     const noteCount = (await db.prepare('SELECT COUNT(*) as cnt FROM service_notes').get()).cnt;
     const specialCount = (await db.prepare('SELECT COUNT(*) as cnt FROM weekly_specials WHERE is_active = 1').get()).cnt;
     // Recent activity
@@ -1660,8 +1651,8 @@ const handlers = {
 
     // Upcoming events with dates
     const upcomingEvents = await db.prepare(
-      "SELECT name, event_date FROM menus WHERE deleted_at IS NULL AND event_date IS NOT NULL AND event_date >= CURRENT_DATE ORDER BY event_date ASC LIMIT 5"
-    ).all();
+      "SELECT name, event_date FROM menus WHERE deleted_at IS NULL AND event_date IS NOT NULL AND event_date >= ? ORDER BY event_date ASC LIMIT 5"
+    ).all(today());
 
     const parts = [
       'PlateStack System Summary:',
@@ -1697,7 +1688,7 @@ const handlers = {
   async list_menus(_input, opts) {
     const db = await getDb();
     const menus = await db.prepare(
-      `SELECT m.*, COUNT(md.dish_id) as dish_count
+      `SELECT m.*, COUNT(d.id) as dish_count
        FROM menus m
        LEFT JOIN menu_dishes md ON md.menu_id = m.id
        LEFT JOIN dishes d ON md.dish_id = d.id AND d.deleted_at IS NULL
@@ -1739,7 +1730,7 @@ const handlers = {
     if (input.category) { sql += ' AND d.category = ?'; params.push(input.category); }
     if (input.favorite) { sql += ' AND d.is_favorite = 1'; }
     if (input.tag) {
-      sql += ' AND d.id IN (SELECT dt.dish_id FROM dish_tags dt JOIN tags t ON dt.tag_id = t.id WHERE t.name LIKE ?)';
+      sql += ' AND d.id IN (SELECT dt.dish_id FROM dish_tags dt JOIN tags t ON dt.tag_id = t.id WHERE t.name ILIKE ?)';
       params.push(`%${input.tag}%`);
     }
 
@@ -1773,7 +1764,7 @@ const handlers = {
     if (input.ingredient_id) {
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').get(input.ingredient_id);
     } else if (input.ingredient_name) {
-      ingredient = await db.prepare("SELECT * FROM ingredients WHERE name LIKE ? LIMIT 1").get(`%${input.ingredient_name}%`);
+      ingredient = await db.prepare("SELECT * FROM ingredients WHERE name ILIKE ? LIMIT 1").get(`%${input.ingredient_name}%`);
     }
 
     if (!ingredient) {
@@ -2423,7 +2414,7 @@ const handlers = {
     if (!dishResolved) return { description: 'Dish not found', message: 'Could not find that dish.' };
 
     const course = await db.prepare(
-      "SELECT id, name FROM menu_courses WHERE menu_id = ? AND name LIKE ? LIMIT 1"
+      "SELECT id, name FROM menu_courses WHERE menu_id = ? AND name ILIKE ? LIMIT 1"
     ).get(menuResolved.menuId, `%${input.course_name}%`);
 
     if (!course) {
@@ -2801,7 +2792,7 @@ const handlers = {
     const { dishId, dishName } = resolved;
 
     // Find or create the ingredient
-    let ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE name LIKE ? LIMIT 1').get(`%${input.ingredient_name}%`);
+    let ingredient = await db.prepare('SELECT id, name FROM ingredients WHERE name ILIKE ? LIMIT 1').get(`%${input.ingredient_name}%`);
 
     if (opts.preview) {
       const qty = input.quantity ? `${input.quantity} ${input.unit || ''}` : '';
@@ -2831,7 +2822,7 @@ const handlers = {
 
     await db.prepare(
       'INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(dishId, ingredient.id, input.quantity || null, input.unit || null, input.prep_note || null, maxSort + 1);
+    ).run(dishId, ingredient.id, Number(input.quantity) || 0, input.unit || 'each', input.prep_note || '', maxSort + 1);
 
     // Re-run allergen detection
     const { updateDishAllergens } = require('../allergenDetector');
@@ -2859,7 +2850,7 @@ const handlers = {
     let ingredientName = input.ingredient_name;
     if (!ingredientId && ingredientName) {
       const ing = await db.prepare(
-        'SELECT di.ingredient_id, i.name FROM dish_ingredients di JOIN ingredients i ON di.ingredient_id = i.id WHERE di.dish_id = ? AND i.name LIKE ? LIMIT 1'
+        'SELECT di.ingredient_id, i.name FROM dish_ingredients di JOIN ingredients i ON di.ingredient_id = i.id WHERE di.dish_id = ? AND i.name ILIKE ? LIMIT 1'
       ).get(dishId, `%${ingredientName}%`);
       if (ing) { ingredientId = ing.ingredient_id; ingredientName = ing.name; }
     }
@@ -2994,16 +2985,19 @@ const handlers = {
   async query_database(input, opts) {
     const sql = (input.sql || '').trim();
 
-    // Validate: must be a SELECT (read-only)
+    // Validate: a single SELECT / WITH statement. This tool is auto-approved,
+    // so the real guarantee comes from running it in a READ ONLY transaction
+    // below — the checks here just give the model a clear error early.
     const normalised = sql.replace(/\s+/g, ' ').toLowerCase();
-    const forbidden = ['insert ', 'update ', 'delete ', 'drop ', 'alter ', 'create ', 'replace ', 'attach ', 'detach ', 'pragma ', 'reindex ', 'vacuum'];
-    for (const keyword of forbidden) {
-      if (normalised.includes(keyword)) {
-        return { success: false, message: `Query rejected: "${keyword.trim().toUpperCase()}" statements are not allowed. Only SELECT queries are permitted.` };
-      }
-    }
     if (!normalised.startsWith('select') && !normalised.startsWith('with')) {
       return { success: false, message: 'Only SELECT queries (and WITH/CTE) are allowed.' };
+    }
+    if (sql.replace(/;\s*$/, '').includes(';')) {
+      return { success: false, message: 'Query rejected: only a single statement is allowed.' };
+    }
+    // Credentials and server internals are never needed to answer kitchen questions.
+    if (/\b(settings|passkey_credentials)\b|\bpg_\w+|\binformation_schema\b/.test(normalised)) {
+      return { success: false, message: 'Query rejected: that table is not available to the assistant.' };
     }
 
     if (opts.preview) {
@@ -3015,7 +3009,11 @@ const handlers = {
 
     const db = await getDb();
     try {
-      const rows = await db.prepare(sql).all();
+      const rows = await db.transaction(async (tx) => {
+        await tx.exec('SET TRANSACTION READ ONLY');
+        await tx.exec("SET LOCAL statement_timeout = '5s'");
+        return tx.prepare(sql.replace(/;\s*$/, '')).all();
+      });
 
       // Cap output to avoid flooding the context
       const maxRows = 50;
@@ -3150,7 +3148,7 @@ const handlers = {
       let ing = await db.prepare("SELECT id, name FROM ingredients WHERE name = ?").get(name);
       if (ing) return ing;
       // LIKE fallback — prefer shorter names (more likely the canonical one)
-      ing = await db.prepare("SELECT id, name FROM ingredients WHERE name LIKE ? ORDER BY LENGTH(name) ASC LIMIT 1").get(`%${name}%`);
+      ing = await db.prepare("SELECT id, name FROM ingredients WHERE name ILIKE ? ORDER BY LENGTH(name) ASC LIMIT 1").get(`%${name}%`);
       return ing || null;
     }
 
@@ -3174,7 +3172,7 @@ const handlers = {
       // Exact match first, excluding source
       let ing = await db.prepare("SELECT id, name FROM ingredients WHERE name = ? AND id != ?").get(targetName, sourceId);
       if (!ing) {
-        ing = await db.prepare("SELECT id, name FROM ingredients WHERE name LIKE ? AND id != ? ORDER BY LENGTH(name) ASC LIMIT 1").get(`%${targetName}%`, sourceId);
+        ing = await db.prepare("SELECT id, name FROM ingredients WHERE name ILIKE ? AND id != ? ORDER BY LENGTH(name) ASC LIMIT 1").get(`%${targetName}%`, sourceId);
       }
       if (ing) { targetId = ing.id; targetName = ing.name; }
     }
@@ -3279,7 +3277,7 @@ async function resolveDish(db, input) {
   let dishId = input.dish_id;
   let dishName = input.dish_name;
   if (!dishId && dishName) {
-    const dish = await db.prepare("SELECT id, name FROM dishes WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${dishName}%`);
+    const dish = await db.prepare("SELECT id, name FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${dishName}%`);
     if (dish) { dishId = dish.id; dishName = dish.name; }
   }
   if (dishId && !dishName) {
@@ -3294,7 +3292,7 @@ async function resolveMenu(db, input) {
   let menuId = input.menu_id;
   let menuName = input.menu_name;
   if (!menuId && menuName) {
-    const menu = await db.prepare("SELECT id, name FROM menus WHERE name LIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${menuName}%`);
+    const menu = await db.prepare("SELECT id, name FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${menuName}%`);
     if (menu) { menuId = menu.id; menuName = menu.name; }
   }
   if (menuId && !menuName) {
@@ -3309,7 +3307,7 @@ async function resolveIngredient(db, input) {
   let ingredientId = input.ingredient_id;
   let ingredientName = input.ingredient_name;
   if (!ingredientId && ingredientName) {
-    const ing = await db.prepare("SELECT id, name FROM ingredients WHERE name LIKE ? LIMIT 1").get(`%${ingredientName}%`);
+    const ing = await db.prepare("SELECT id, name FROM ingredients WHERE name ILIKE ? LIMIT 1").get(`%${ingredientName}%`);
     if (ing) { ingredientId = ing.id; ingredientName = ing.name; }
   }
   if (ingredientId && !ingredientName) {
@@ -3321,17 +3319,13 @@ async function resolveIngredient(db, input) {
 }
 
 function getNextMonday() {
-  const d = new Date();
-  const day = d.getDay();
-  const diff = day === 0 ? 1 : 8 - day;
-  d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
+  const t = today();
+  const day = new Date(t + 'T12:00:00Z').getUTCDay();
+  return clockAddDays(t, day === 0 ? 1 : 8 - day);
 }
 
 function getWeekEnd(weekStart) {
-  const d = new Date(weekStart + 'T00:00:00');
-  d.setDate(d.getDate() + 6);
-  return d.toISOString().slice(0, 10);
+  return clockAddDays(weekStart, 6);
 }
 
 /**
