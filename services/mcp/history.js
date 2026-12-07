@@ -8,7 +8,9 @@ const { getDb } = require('../../db/database');
 
 /**
  * Save a snapshot of entity state before mutation.
- * @param {string} entityType - 'dish', 'menu', 'task', 'service_note'
+ * @param {string} entityType - 'dish', 'menu', 'task', 'service_note',
+ *   'ingredients' (prices / stock of several ingredients: { rows: [{ id, unit_cost, base_unit, in_stock }] }),
+ *   'ingredient_allergens' ({ allergens: [{ allergen, source }] } for entityId)
  * @param {number} entityId - the entity's primary key
  * @param {string} actionType - 'create', 'update', 'delete'
  * @param {Object|null} previousData - full entity data before the change (null for creates)
@@ -109,6 +111,24 @@ async function restoreSnapshot(historyId, broadcast) {
     } else if (entity_type === 'task') {
       await restoreTask(entity_id, previous_data);
       if (broadcast) broadcast('task_updated', { id: entity_id });
+    } else if (entity_type === 'ingredients') {
+      for (const row of previous_data.rows || []) {
+        await db.prepare('UPDATE ingredients SET unit_cost = ?, base_unit = ?, in_stock = ? WHERE id = ?')
+          .run(row.unit_cost, row.base_unit, row.in_stock, row.id);
+        if (broadcast) broadcast('ingredient_updated', { id: row.id });
+      }
+      return { success: true, message: `Undone: ${(previous_data.rows || []).length} ingredient(s) restored` };
+    } else if (entity_type === 'ingredient_allergens') {
+      await db.transaction(async (tx) => {
+        await tx.prepare('DELETE FROM ingredient_allergens WHERE ingredient_id = ?').run(entity_id);
+        for (const a of previous_data.allergens || []) {
+          await tx.prepare('INSERT INTO ingredient_allergens (ingredient_id, allergen, source) VALUES (?, ?, ?)').run(entity_id, a.allergen, a.source);
+        }
+        const dishes = await tx.prepare('SELECT DISTINCT dish_id FROM dish_ingredients WHERE ingredient_id = ?').all(entity_id);
+        for (const d of dishes) await refreshDishAllergenRows(tx, d.dish_id);
+      });
+      if (broadcast) broadcast('ingredient_updated', { id: entity_id });
+      return { success: true, message: 'Undone: ingredient allergens restored' };
     }
     return { success: true, message: `Undone: ${entity_type} restored to previous state` };
   }
@@ -130,6 +150,24 @@ async function restoreDish(dishId, data) {
       data.name, data.description || '', data.category || '', data.chefs_notes || '',
       data.suggested_price ?? null, data.batch_yield ?? 1, data.is_favorite ?? 0, dishId
     );
+  }
+
+  // Restore the ingredient list (rows and section headers) if present
+  if (data.ingredients) {
+    await db.transaction(async (tx) => {
+      await tx.prepare('DELETE FROM dish_ingredients WHERE dish_id = ?').run(dishId);
+      await tx.prepare('DELETE FROM dish_section_headers WHERE dish_id = ?').run(dishId);
+      for (const r of data.ingredients) {
+        if (r.section) {
+          await tx.prepare('INSERT INTO dish_section_headers (dish_id, label, sort_order) VALUES (?, ?, ?)').run(dishId, r.section, r.sort_order);
+        } else {
+          await tx.prepare('INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)')
+            .run(dishId, r.ingredient_id, r.quantity, r.unit, r.prep_note || '', r.sort_order);
+        }
+      }
+      const { updateDishAllergens } = require('../allergenDetector');
+      await updateDishAllergens(dishId, tx);
+    });
   }
 
   // Restore directions if present
@@ -171,6 +209,21 @@ async function restoreTask(taskId, data) {
 }
 
 /**
+ * Rebuild a dish's auto allergen rows from its ingredients' allergens
+ * (without re-running keyword detection, which would undo manual changes).
+ */
+async function refreshDishAllergenRows(tx, dishId) {
+  const rows = await tx.prepare(`
+    SELECT DISTINCT ia.allergen FROM dish_ingredients di
+    JOIN ingredient_allergens ia ON ia.ingredient_id = di.ingredient_id
+    WHERE di.dish_id = ?`).all(dishId);
+  await tx.prepare("DELETE FROM dish_allergens WHERE dish_id = ? AND source = 'auto'").run(dishId);
+  for (const r of rows) {
+    await tx.prepare("INSERT INTO dish_allergens (dish_id, allergen, source) VALUES (?, ?, 'auto') ON CONFLICT DO NOTHING").run(dishId, r.allergen);
+  }
+}
+
+/**
  * Clean up old snapshots (> 24 hours)
  */
 async function cleanupOldSnapshots() {
@@ -186,4 +239,5 @@ module.exports = {
   getSnapshot,
   restoreSnapshot,
   cleanupOldSnapshots,
+  refreshDishAllergenRows,
 };

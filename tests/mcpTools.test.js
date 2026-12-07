@@ -44,7 +44,7 @@ describe('tool registry', () => {
   test('only tools that change nothing are marked readOnly', () => {
     const { TOOL_REGISTRY } = getTools();
     const READ = /^(search|lookup|list|get|suggest|check|scale|convert|dietary|query|find)_/;
-    const WRITE = /^(create|update|delete|add|remove|toggle|complete|batch|move|merge|duplicate|generate|cleanup)_/;
+    const WRITE = /^(create|update|delete|add|remove|toggle|complete|batch|move|merge|duplicate|generate|cleanup|set|clear|restore|reorder)_/;
     for (const tool of TOOL_REGISTRY) {
       expect([tool.name, READ.test(tool.name) || WRITE.test(tool.name)]).toEqual([tool.name, true]);
       expect([tool.name, !!tool.readOnly]).toEqual([tool.name, READ.test(tool.name)]);
