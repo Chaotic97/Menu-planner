@@ -209,17 +209,21 @@ async function start() {
   app.use('/api/service-notes', require('./routes/serviceNotes'));
   app.use('/api/notifications', require('./routes/notifications'));
   app.use('/api/settings', require('./routes/settings'));
-  app.use('/api/ai', require('./routes/ai'));
-  app.use('/api/chefsheet', require('./routes/chefsheet'));
   app.use('/api/calendar', require('./routes/calendar'));
 
   // Claude connector: OAuth sign-in + MCP endpoint (both check their own auth)
   app.use(require('./routes/oauth'));
   app.use(require('./routes/mcp'));
+
+  // Daily: expired connector tokens and undo snapshots older than 24 hours
   const { purgeExpiredTokens } = require('./services/mcp/oauthStore');
-  const purgeTokens = () => purgeExpiredTokens().catch(err => console.error('Token purge failed:', err.message));
-  purgeTokens();
-  setInterval(purgeTokens, 24 * 60 * 60 * 1000).unref();
+  const { cleanupOldSnapshots } = require('./services/mcp/history');
+  const purge = () => {
+    purgeExpiredTokens().catch(err => console.error('Token purge failed:', err.message));
+    cleanupOldSnapshots().catch(err => console.error('Undo history purge failed:', err.message));
+  };
+  purge();
+  setInterval(purge, 24 * 60 * 60 * 1000).unref();
 
   // Global error handler — catches unhandled errors from async routes
   app.use((err, req, res, _next) => {

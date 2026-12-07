@@ -191,6 +191,19 @@ const MIGRATIONS = [
       CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
     `,
   },
+  {
+    // The in-app assistant, voice input and ChefSheet scanning were replaced by
+    // the Claude connector. ai_history stays: the connector's undo uses it.
+    version: 5,
+    sql: `
+      DROP TABLE IF EXISTS ai_messages;
+      DROP TABLE IF EXISTS ai_conversations;
+      DROP TABLE IF EXISTS ai_usage;
+      DROP TABLE IF EXISTS chefsheets;
+      DELETE FROM settings WHERE key IN ('ai_features', 'ai_daily_limit', 'ai_monthly_limit', 'ai_api_key',
+        'voice_mode', 'voice_transcription', 'stt_model_downloaded');
+    `,
+  },
 ];
 
 async function runMigrations(pool) {
@@ -261,12 +274,8 @@ async function initialize() {
   // Auto-purge soft-deleted records older than 7 days
   try { await pool.query("DELETE FROM dishes WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - INTERVAL '7 days'"); } catch {}
   try { await pool.query("DELETE FROM menus WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - INTERVAL '7 days'"); } catch {}
-  // Auto-purge old chat conversations older than 7 days
-  try { await pool.query("DELETE FROM ai_conversations WHERE updated_at < NOW() - INTERVAL '7 days'"); } catch {}
   // Purge stale OAuth credentials
   try { await pool.query("DELETE FROM settings WHERE key IN ('gcal_client_id', 'gcal_client_secret')"); } catch {}
-  // Purge legacy Anthropic API key (migrated to Vertex AI with ADC)
-  try { await pool.query("DELETE FROM settings WHERE key = 'ai_api_key'"); } catch {}
 
   wrapper = new DbWrapper(pool);
 

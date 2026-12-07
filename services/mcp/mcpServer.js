@@ -1,5 +1,5 @@
 // The Claude connector's MCP server: PlateStack's tool handlers
-// (services/ai/aiTools.js) exposed over the Model Context Protocol.
+// (services/mcp/tools.js) exposed over the Model Context Protocol.
 //
 // The in-app assistant previewed every change and waited for a confirm click.
 // Here the MCP client (Claude) asks the user before running a tool, guided by
@@ -7,8 +7,8 @@
 
 const { Server } = require('@modelcontextprotocol/sdk/server/index.js');
 const { ListToolsRequestSchema, CallToolRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
-const { getImplementedTools, executeToolHandler } = require('../ai/aiTools');
-const { restoreSnapshot } = require('../ai/aiHistory');
+const { getImplementedTools, executeToolHandler } = require('./tools');
+const { restoreSnapshot } = require('./history');
 const pkg = require('../../package.json');
 
 const INSTRUCTIONS = `PlateStack is a chef's menu-planning app (single kitchen, single user).
@@ -78,7 +78,7 @@ const titleFor = (name) => name.replace(/_/g, ' ').replace(/^./, c => c.toUpperC
 function listTools() {
   const tools = connectorTools().map(tool => {
     const override = OVERRIDES[tool.name] || {};
-    const readOnly = !!tool.autoApprove;
+    const readOnly = !!tool.readOnly;
     return {
       name: tool.name,
       title: titleFor(tool.name),

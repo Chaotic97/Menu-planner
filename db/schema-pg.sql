@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
-INSERT INTO schema_version (version) VALUES (4);
+INSERT INTO schema_version (version) VALUES (5);
 
 -- ─── Core Tables ────────────────────────────────────────────────────────────
 
@@ -267,7 +267,7 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
 
--- ─── AI System ──────────────────────────────────────────────────────────────
+-- ─── Undo history (Claude connector) ────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS ai_history (
     id            SERIAL PRIMARY KEY,
@@ -276,46 +276,6 @@ CREATE TABLE IF NOT EXISTS ai_history (
     action_type   TEXT NOT NULL,
     previous_data TEXT,
     created_at    TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS ai_usage (
-    id         SERIAL PRIMARY KEY,
-    tokens_in  INTEGER NOT NULL DEFAULT 0,
-    tokens_out INTEGER NOT NULL DEFAULT 0,
-    model      TEXT NOT NULL,
-    tool_used  TEXT,
-    created_at TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS ai_conversations (
-    id         SERIAL PRIMARY KEY,
-    title      TEXT DEFAULT '',
-    created_at TIMESTAMP DEFAULT NOW(),
-    updated_at TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE IF NOT EXISTS ai_messages (
-    id              SERIAL PRIMARY KEY,
-    conversation_id INTEGER NOT NULL REFERENCES ai_conversations(id) ON DELETE CASCADE,
-    role            TEXT NOT NULL,
-    content         TEXT NOT NULL,
-    created_at      TIMESTAMP DEFAULT NOW()
-);
-
--- ─── ChefSheet ──────────────────────────────────────────────────────────────
-
-CREATE TABLE IF NOT EXISTS chefsheets (
-    id                SERIAL PRIMARY KEY,
-    photo_path        TEXT NOT NULL,
-    sheet_date        TEXT NOT NULL,
-    status            TEXT NOT NULL DEFAULT 'pending',
-    raw_parse         TEXT DEFAULT NULL,
-    confirmed_actions TEXT DEFAULT NULL,
-    execution_log     TEXT DEFAULT NULL,
-    model             TEXT DEFAULT '',
-    tokens_in         INTEGER DEFAULT 0,
-    tokens_out        INTEGER DEFAULT 0,
-    created_at        TIMESTAMP DEFAULT NOW()
 );
 
 -- ─── Indexes ────────────────────────────────────────────────────────────────
@@ -350,6 +310,3 @@ CREATE INDEX IF NOT EXISTS idx_tasks_day_phase ON tasks(day_phase);
 CREATE INDEX IF NOT EXISTS idx_tasks_is_next ON tasks(is_next);
 CREATE INDEX IF NOT EXISTS idx_weekly_specials_dish_id ON weekly_specials(dish_id);
 CREATE INDEX IF NOT EXISTS idx_weekly_specials_week ON weekly_specials(week_start, week_end);
-CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at ON ai_usage(created_at);
-CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation_id ON ai_messages(conversation_id);
-CREATE INDEX IF NOT EXISTS idx_chefsheets_sheet_date ON chefsheets(sheet_date);

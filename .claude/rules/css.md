@@ -32,9 +32,6 @@ Sub-sections:
 | `.sl-` | Shopping List |
 | `.st-` | Settings |
 | `.nt-` | Notifications |
-| `.cb-` | Command Bar |
-| `.ai-` | AI features |
-| `.chat-` | Chat Drawer |
 
 Global components (`.btn`, `.card`, `.modal`, `.toast`, etc.) are unprefixed. New features with >3 classes get a prefix.
 

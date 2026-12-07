@@ -8,19 +8,14 @@ import { renderShoppingList } from './pages/shoppingList.js';
 import { renderSpecials } from './pages/specials.js';
 import { renderServiceNotes } from './pages/serviceNotes.js';
 import { renderFlavorPairings } from './pages/flavorPairings.js';
-import { renderChefSheet } from './pages/chefsheet.js';
-import { renderChefSheetPreview } from './pages/chefsheetPreview.js';
 import { renderSettings } from './pages/settings.js';
 import { renderCalendar } from './pages/calendar.js';
 import { renderToday } from './pages/today.js';
 import { renderIngredientList } from './pages/ingredientList.js';
-import { initCommandBar } from './components/commandBar.js';
-import { initChatDrawer } from './components/chatDrawer.js';
 import { renderLogin } from './pages/login.js';
 import { authStatus, authLogout } from './api.js';
 import { connectSync } from './sync.js';
 import { initNotifications } from './utils/notifications.js';
-import { preloadModelQuietly } from './utils/speechToText.js';
 
 const appContent = document.getElementById('app-content');
 
@@ -34,8 +29,6 @@ const routes = [
   { pattern: /^#\/dishes$/, handler: () => renderDishList(appContent) },
   { pattern: /^#\/specials$/, handler: () => renderSpecials(appContent) },
   { pattern: /^#\/service-notes$/, handler: () => renderServiceNotes(appContent) },
-  { pattern: /^#\/chefsheet$/, handler: () => renderChefSheet(appContent) },
-  { pattern: /^#\/chefsheet\/(\d+)$/, handler: (m) => renderChefSheetPreview(appContent, m[1]) },
   { pattern: /^#\/flavor-pairings$/, handler: () => renderFlavorPairings(appContent) },
   { pattern: /^#\/ingredients$/, handler: () => renderIngredientList(appContent) },
   { pattern: /^#\/settings$/, handler: () => renderSettings(appContent) },
@@ -123,7 +116,7 @@ function updateActiveNav(hash) {
   });
 
   // More menu — highlight "More" button when on a sub-page
-  const moreRoutes = ['/calendar', '/todos', '/specials', '/ingredients', '/service-notes', '/chefsheet', '/flavor-pairings', '/settings'];
+  const moreRoutes = ['/calendar', '/todos', '/specials', '/ingredients', '/service-notes', '/flavor-pairings', '/settings'];
   const moreBtn = document.getElementById('bottom-more-btn');
   if (moreBtn) {
     const onMorePage = moreRoutes.some(r => hash === `#${r}` || hash.startsWith(`#${r}/`));
@@ -277,10 +270,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   const authed = await checkAuth();
   if (authed) {
     connectSync();
-    initCommandBar();
-    initChatDrawer();
     initNotifications();
-    preloadModelQuietly();
     router();
   }
 });

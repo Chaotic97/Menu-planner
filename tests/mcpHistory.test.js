@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Unit tests for services/ai/aiHistory.js
+ * Unit tests for services/mcp/history.js
  * Tests snapshot save/restore/cleanup logic.
  */
 
@@ -11,7 +11,7 @@ let db, cleanup;
 
 beforeAll(async () => {
   // Clear cached modules
-  try { delete require.cache[require.resolve('../services/ai/aiHistory')]; } catch {}
+  try { delete require.cache[require.resolve('../services/mcp/history')]; } catch {}
 
   const ctx = await createTestApp();
   db = ctx.db;
@@ -22,8 +22,8 @@ afterAll(async () => await cleanup());
 
 // Re-require after DB is patched
 function getHistory() {
-  delete require.cache[require.resolve('../services/ai/aiHistory')];
-  return require('../services/ai/aiHistory');
+  delete require.cache[require.resolve('../services/mcp/history')];
+  return require('../services/mcp/history');
 }
 
 describe('saveSnapshot', () => {

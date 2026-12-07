@@ -1,16 +1,19 @@
 /**
- * AI Tools — tool registry for Claude Haiku function calling.
- * Each tool has a schema (for Haiku) and a handler (for execution).
- * Adding a new AI command = adding one entry to TOOL_REGISTRY.
+ * PlateStack tools for the Claude connector (served over MCP by mcpServer.js).
+ * Each tool has a schema and a handler. Adding a tool = one TOOL_REGISTRY
+ * entry plus a handler; mark tools that change nothing with `readOnly: true`.
+ *
+ * Handlers still accept `opts.preview` from the retired in-app assistant;
+ * the connector always calls them with preview: false.
  */
 
 const { getDb } = require('../../db/database');
 const { today, addDays: clockAddDays } = require('../clock');
-const { saveSnapshot } = require('./aiHistory');
+const { saveSnapshot } = require('./history');
 const { getDishAllergens, getDishAllergensBatch } = require('../allergenDetector');
 const { round2 } = require('../costCalculator');
 
-// ─── Tool Definitions (sent to Haiku) ────────────────────────────
+// ─── Tool Definitions ────────────────────────────────────────────
 
 const TOOL_REGISTRY = [
   // ─── Create Tools (need confirmation) ──────────────────────────
@@ -49,7 +52,6 @@ const TOOL_REGISTRY = [
   {
     name: 'create_task',
     description: 'Create a task or to-do item. Use when the user wants to add a reminder, prep task, or any to-do.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -146,7 +148,6 @@ const TOOL_REGISTRY = [
   {
     name: 'update_task',
     description: 'Update an existing task. Can change title, description, priority, due_date, due_time, or mark complete/incomplete.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -179,7 +180,6 @@ const TOOL_REGISTRY = [
   {
     name: 'update_servings',
     description: 'Update the number of servings/batches for a dish on a menu.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -195,7 +195,6 @@ const TOOL_REGISTRY = [
   {
     name: 'update_service_note',
     description: 'Update an existing service note. Can change title, content, shift, or date.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -274,7 +273,6 @@ const TOOL_REGISTRY = [
   {
     name: 'add_course_to_menu',
     description: 'Add a course or section to a menu. Menus support coursed (multi-course meal) and à la carte (custom sections) modes.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -289,7 +287,6 @@ const TOOL_REGISTRY = [
   {
     name: 'move_dish_to_course',
     description: 'Move a dish to a different course/section within a menu.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -307,7 +304,6 @@ const TOOL_REGISTRY = [
   {
     name: 'toggle_favorite',
     description: 'Toggle a dish as favorite/unfavorite.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -320,7 +316,6 @@ const TOOL_REGISTRY = [
   {
     name: 'complete_task',
     description: 'Mark a task as complete or incomplete. Shortcut for quickly completing tasks.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -333,7 +328,6 @@ const TOOL_REGISTRY = [
   {
     name: 'batch_complete_tasks',
     description: 'Mark multiple tasks as complete or incomplete at once.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -360,7 +354,6 @@ const TOOL_REGISTRY = [
   {
     name: 'add_allergen',
     description: 'Add a manual allergen flag to a dish. Use when a user says a dish contains an allergen that auto-detection missed.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -374,7 +367,6 @@ const TOOL_REGISTRY = [
   {
     name: 'remove_allergen',
     description: 'Remove an allergen flag from a dish.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -413,7 +405,7 @@ const TOOL_REGISTRY = [
   {
     name: 'check_allergens',
     description: 'Verify allergens for a dish by analyzing its ingredients. Catches potential allergens the keyword-based detector might miss.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -425,7 +417,7 @@ const TOOL_REGISTRY = [
   {
     name: 'scale_recipe',
     description: 'Provide smart scaling advice for a recipe. Goes beyond simple multiplication — advises on salt ratios, batch splitting, timing adjustments.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -438,7 +430,7 @@ const TOOL_REGISTRY = [
   {
     name: 'convert_units',
     description: 'Convert between cooking units, including volume-to-weight conversions for specific ingredients.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -453,7 +445,6 @@ const TOOL_REGISTRY = [
   {
     name: 'add_service_note',
     description: 'Create a service note for the kitchen. Use for daily notes, reminders, or shift-specific information.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -468,7 +459,7 @@ const TOOL_REGISTRY = [
   {
     name: 'search_dishes',
     description: 'Search for dishes by name or description. Use when the user is looking for a specific dish.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -480,7 +471,7 @@ const TOOL_REGISTRY = [
   {
     name: 'lookup_dish',
     description: 'Get full details of a specific dish including ingredients, allergens, directions, and cost. Use when the user asks about a specific dish.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -493,7 +484,7 @@ const TOOL_REGISTRY = [
   {
     name: 'lookup_menu',
     description: 'Get full details of a menu including dishes, costs, and allergen info. Use when the user asks about a specific menu.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -506,7 +497,7 @@ const TOOL_REGISTRY = [
   {
     name: 'search_ingredients',
     description: 'Search for ingredients by name. Returns matching ingredients with cost and which dishes use them.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -518,7 +509,7 @@ const TOOL_REGISTRY = [
   {
     name: 'search_tasks',
     description: 'Search tasks and to-do items. Can filter by type, status, priority, or search by title.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -533,7 +524,7 @@ const TOOL_REGISTRY = [
   {
     name: 'search_service_notes',
     description: 'Search service notes by date, shift, or content.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -547,7 +538,7 @@ const TOOL_REGISTRY = [
   {
     name: 'get_shopping_list',
     description: 'Get the shopping list for a specific menu. Shows aggregated ingredients with quantities and costs.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -560,7 +551,7 @@ const TOOL_REGISTRY = [
   {
     name: 'get_system_summary',
     description: 'Get a high-level summary of the PlateStack system: dish count, menu count, task counts, ingredient count, and recent activity.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {},
@@ -572,7 +563,7 @@ const TOOL_REGISTRY = [
   {
     name: 'list_menus',
     description: 'List all menus in the system. Useful when user asks "what menus do I have?" or needs to pick a menu.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {},
@@ -582,7 +573,7 @@ const TOOL_REGISTRY = [
   {
     name: 'list_dishes',
     description: 'List dishes, optionally filtered by category or favorites. Use when user asks "show me all starters" or "what dishes do I have?".',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -596,7 +587,7 @@ const TOOL_REGISTRY = [
   {
     name: 'lookup_ingredient',
     description: 'Get full details of a specific ingredient including cost and which dishes use it.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -609,7 +600,7 @@ const TOOL_REGISTRY = [
   {
     name: 'list_specials',
     description: 'List weekly specials, optionally for a specific week.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -621,7 +612,7 @@ const TOOL_REGISTRY = [
   {
     name: 'list_tags',
     description: 'List all tags used across dishes.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {},
@@ -631,7 +622,7 @@ const TOOL_REGISTRY = [
   {
     name: 'get_menu_cost_analysis',
     description: 'Analyze food costs for a menu. Shows each dish cost, food cost percentages, and highlights dishes over the 35% threshold. Use when user asks about profitability, costs, or pricing.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -644,7 +635,7 @@ const TOOL_REGISTRY = [
   {
     name: 'get_dish_allergens',
     description: 'Get all allergens for a specific dish. Shows both auto-detected and manually added allergens.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -657,7 +648,7 @@ const TOOL_REGISTRY = [
   {
     name: 'get_menu_allergens',
     description: 'Get a complete allergen breakdown for an entire menu — shows which dishes contain which allergens. Critical for guest allergy management.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -672,7 +663,7 @@ const TOOL_REGISTRY = [
   {
     name: 'suggest_dish_pairings',
     description: 'Suggest dish pairings and menu composition ideas. Provides culinary advice based on flavour profiles, textures, and balance.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -686,7 +677,7 @@ const TOOL_REGISTRY = [
   {
     name: 'dietary_analysis',
     description: 'Analyze a menu for dietary suitability. Checks if a menu works for specific diets (vegan, vegetarian, gluten-free, etc.) and suggests modifications.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -700,7 +691,7 @@ const TOOL_REGISTRY = [
   {
     name: 'suggest_substitution',
     description: 'Suggest ingredient substitutions for allergens, dietary requirements, or cost savings. Provides professional alternatives with quantity adjustments.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -714,7 +705,7 @@ const TOOL_REGISTRY = [
   {
     name: 'suggest_price',
     description: 'Suggest a sell price for a dish based on its food cost and target food cost percentage. Provides pricing analysis and recommendations.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -746,7 +737,6 @@ const TOOL_REGISTRY = [
   {
     name: 'remove_ingredient_from_dish',
     description: 'Remove an ingredient from a dish recipe. Use when the user says "remove the cream from the soup" or "take out the butter".',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -761,7 +751,6 @@ const TOOL_REGISTRY = [
   {
     name: 'add_direction_to_dish',
     description: 'Add a direction step or section header to a dish recipe. Appends at the end by default. Use when the user says "add a step: rest the dough for 30 minutes".',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -777,7 +766,6 @@ const TOOL_REGISTRY = [
   {
     name: 'add_tag',
     description: 'Add a tag to a dish. Creates the tag if it doesn\'t exist. Use when the user says "tag this as summer menu" or "add the brunch tag".',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -791,7 +779,6 @@ const TOOL_REGISTRY = [
   {
     name: 'remove_tag',
     description: 'Remove a tag from a dish.',
-    autoApprove: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -811,7 +798,7 @@ const TOOL_REGISTRY = [
 Available tables and key columns:
 - dishes: id, name, description, category, chefs_notes, suggested_price, is_favorite, batch_yield, deleted_at, created_at, updated_at
 - ingredients: id, name, unit_cost, base_unit, category
-- dish_ingredients: dish_id, ingredient_id, quantity, unit, prep_note, sort_order (UNIQUE dish_id+ingredient_id)
+- dish_ingredients: dish_id, ingredient_id, quantity, unit, prep_note, sort_order (a dish may list the same ingredient more than once)
 - dish_section_headers: id, dish_id, label, sort_order
 - ingredient_allergens: ingredient_id, allergen, source ('auto'/'manual') — allergens are tracked per ingredient
 - dish_allergens: dish_id, allergen, source ('manual') — dish-level manual overrides only
@@ -825,10 +812,9 @@ Available tables and key columns:
 - tasks: id, menu_id, source_dish_id, type ('prep'/'custom'), title, description, priority ('high'/'medium'/'low'), due_date, due_time, completed, completed_at, source ('auto'/'manual'), created_at
 - service_notes: id, date, shift ('all'/'am'/'lunch'/'pm'/'prep'), title, content, created_at
 - allergen_keywords: keyword, allergen
-- ai_usage: id, tokens_in, tokens_out, model, tool_used, created_at
 
 IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifically looking for deleted items.`,
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -843,7 +829,7 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
   {
     name: 'find_duplicate_ingredients',
     description: 'Find potential duplicate ingredients in the database. Returns groups of ingredients that look like the same thing (e.g. "Olive Oil" and "olive oil, extra virgin"). Use when the user wants to clean up or audit their ingredient list.',
-    autoApprove: true,
+    readOnly: true,
     input_schema: {
       type: 'object',
       properties: {
@@ -879,105 +865,6 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
     },
   },
 ];
-
-// Tool categories for context-aware filtering
-const TOOL_CATEGORIES = {
-  // Always included — core search/lookup
-  core: ['search_dishes', 'lookup_dish', 'lookup_menu', 'search_ingredients', 'search_tasks',
-         'get_system_summary', 'list_menus', 'list_dishes', 'query_database'],
-  // Dish-specific tools
-  dish: ['update_dish', 'delete_dish', 'duplicate_dish', 'cleanup_recipe', 'check_allergens',
-         'scale_recipe', 'convert_units', 'add_allergen', 'remove_allergen', 'get_dish_allergens',
-         'add_ingredient_to_dish', 'remove_ingredient_from_dish', 'add_direction_to_dish',
-         'add_tag', 'remove_tag', 'toggle_favorite', 'suggest_price', 'suggest_substitution',
-         'dietary_analysis', 'lookup_ingredient'],
-  // Menu-specific tools
-  menu: ['update_menu', 'delete_menu', 'add_dish_to_menu', 'remove_dish_from_menu',
-         'update_servings', 'add_course_to_menu', 'move_dish_to_course',
-         'get_menu_cost_analysis', 'get_menu_allergens', 'get_shopping_list',
-         'suggest_dish_pairings', 'generate_prep_tasks'],
-  // Task/todo tools
-  tasks: ['create_task', 'update_task', 'delete_task', 'complete_task', 'batch_complete_tasks',
-          'generate_prep_tasks'],
-  // Create tools (available on list/general pages)
-  create: ['create_menu', 'create_dish', 'create_task', 'create_ingredient', 'create_special'],
-  // Service notes
-  notes: ['add_service_note', 'search_service_notes', 'update_service_note', 'delete_service_note'],
-  // Ingredient management
-  ingredients: ['create_ingredient', 'update_ingredient', 'lookup_ingredient',
-                'find_duplicate_ingredients', 'merge_ingredients', 'delete_ingredient'],
-  // Specials & tags
-  misc: ['list_specials', 'list_tags'],
-};
-
-/**
- * Get tool definitions formatted for the Anthropic API.
- * Filters by page context to reduce token overhead (~60 tools → ~20).
- */
-function getToolDefinitions(pageContext) {
-  const toSchema = tool => ({
-    name: tool.name,
-    description: tool.description,
-    input_schema: tool.input_schema,
-  });
-
-  if (!pageContext || !pageContext.page) {
-    return TOOL_REGISTRY.map(toSchema);
-  }
-
-  // Determine which categories are relevant
-  const categories = new Set(['core']);
-  const page = pageContext.page || '';
-
-  if (pageContext.entityType === 'dish') {
-    categories.add('dish');
-    categories.add('notes');
-  } else if (pageContext.entityType === 'menu') {
-    categories.add('menu');
-    categories.add('tasks');
-    categories.add('notes');
-  } else if (page.includes('todos') || page.includes('tasks')) {
-    categories.add('tasks');
-    categories.add('menu');
-    categories.add('create');
-  } else if (page.includes('ingredients')) {
-    categories.add('ingredients');
-  } else if (page.includes('service-notes')) {
-    categories.add('notes');
-  } else if (page.includes('shopping')) {
-    categories.add('menu');
-  } else {
-    // General page (home, dish list, menu list, etc.) — broad set
-    categories.add('create');
-    categories.add('dish');
-    categories.add('menu');
-    categories.add('tasks');
-    categories.add('notes');
-    categories.add('ingredients');
-    categories.add('misc');
-  }
-
-  // Build allowed tool names set
-  const allowedNames = new Set();
-  for (const cat of categories) {
-    const names = TOOL_CATEGORIES[cat];
-    if (names) {
-      for (const n of names) allowedNames.add(n);
-    }
-  }
-
-  return TOOL_REGISTRY
-    .filter(tool => allowedNames.has(tool.name))
-    .map(toSchema);
-}
-
-/**
- * Check if a tool is auto-approved (no confirmation needed)
- */
-function isAutoApproved(toolName) {
-  const tool = TOOL_REGISTRY.find(t => t.name === toolName);
-  return tool ? !!tool.autoApprove : false;
-}
 
 // ─── Tool Handlers ───────────────────────────────────────────────
 
@@ -2998,8 +2885,8 @@ const handlers = {
       return { success: false, message: 'Query rejected: only a single statement is allowed.' };
     }
     // Credentials and server internals are never needed to answer kitchen questions.
-    if (/\b(settings|passkey_credentials)\b|\bpg_\w+|\binformation_schema\b/.test(normalised)) {
-      return { success: false, message: 'Query rejected: that table is not available to the assistant.' };
+    if (/\b(settings|passkey_credentials|oauth_\w+)\b|\bpg_\w+|\binformation_schema\b/.test(normalised)) {
+      return { success: false, message: 'Query rejected: that table is not available to Claude.' };
     }
 
     if (opts.preview) {
@@ -3338,8 +3225,7 @@ function getImplementedTools() {
 }
 
 module.exports = {
-  getToolDefinitions,
+  TOOL_REGISTRY,
   getImplementedTools,
   executeToolHandler,
-  isAutoApproved,
 };

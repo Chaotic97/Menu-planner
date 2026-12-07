@@ -216,6 +216,11 @@ describe('MCP endpoint', () => {
     expect(byName.search_dishes.annotations.readOnlyHint).toBe(true);
     expect(byName.delete_dish.annotations.destructiveHint).toBe(true);
     expect(byName.create_dish.annotations.readOnlyHint).toBe(false);
+    // These were auto-approved in the old in-app assistant but do change data.
+    for (const name of ['create_task', 'add_service_note', 'complete_task', 'toggle_favorite', 'add_tag', 'remove_allergen']) {
+      expect([name, byName[name].annotations.readOnlyHint]).toEqual([name, false]);
+    }
+    expect(byName.remove_allergen.annotations.destructiveHint).toBe(true);
     expect(byName.cleanup_recipe.inputSchema.required).toContain('cleaned_directions');
     expect(byName.undo_change).toBeDefined();
     expect(byName.check_allergens).toBeUndefined(); // stub the in-app model used to finish

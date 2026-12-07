@@ -1,8 +1,7 @@
-import { getAllergenKeywords, addAllergenKeyword, deleteAllergenKeyword, changePassword, getDayPhases, updateDayPhases, getNotificationPreferences, updateNotificationPreferences, restoreBackup, getAiSettings, saveAiSettings, getAiUsage, getCalendarSettings, saveCalendarSettings, getCalendarAuthUrl, disconnectCalendar, getCalendarList, getPasskeys, getPasskeyRegisterOptions, verifyPasskeyRegister, deletePasskey } from '../api.js';
+import { getAllergenKeywords, addAllergenKeyword, deleteAllergenKeyword, changePassword, getDayPhases, updateDayPhases, getNotificationPreferences, updateNotificationPreferences, restoreBackup, getCalendarSettings, saveCalendarSettings, getCalendarAuthUrl, disconnectCalendar, getCalendarList, getPasskeys, getPasskeyRegisterOptions, verifyPasskeyRegister, deletePasskey } from '../api.js';
 import { showToast } from '../components/toast.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { restartNotifications } from '../utils/notifications.js';
-import { checkModelCached, preDownloadModel, deleteModelCache } from '../utils/speechToText.js';
 import { startRegistration } from '/js/lib/simplewebauthn-browser/index.js';
 import { parseServerTime } from '../utils/dates.js';
 
@@ -380,184 +379,6 @@ async function setupNotificationsSection(container) {
   });
 }
 
-/** Wire up voice input model download/delete */
-function setupVoiceInputSection(container) {
-  // Voice mode toggle (local vs cloud)
-  const voiceModeLocal = container.querySelector('#voice-mode-local');
-  const voiceModeCloud = container.querySelector('#voice-mode-cloud');
-  const currentMode = localStorage.getItem('voice_mode') || 'local';
-  if (currentMode === 'cloud') {
-    voiceModeCloud.checked = true;
-  } else {
-    voiceModeLocal.checked = true;
-  }
-  [voiceModeLocal, voiceModeCloud].forEach(radio => {
-    radio.addEventListener('change', () => {
-      const mode = container.querySelector('input[name="voice-mode"]:checked').value;
-      localStorage.setItem('voice_mode', mode);
-      window.dispatchEvent(new CustomEvent('voicemode:changed'));
-    });
-  });
-
-  const sttBadge = container.querySelector('#stt-status-badge');
-  const sttProgressContainer = container.querySelector('#stt-progress-container');
-  const sttProgressFill = container.querySelector('#stt-progress-fill');
-  const sttProgressText = container.querySelector('#stt-progress-text');
-  const sttDownloadBtn = container.querySelector('#stt-download-btn');
-  const sttDeleteBtn = container.querySelector('#stt-delete-btn');
-
-  function setSttStatus(cached) {
-    if (cached) {
-      sttBadge.textContent = 'Downloaded';
-      sttBadge.className = 'st-stt-badge st-stt-badge--ok';
-      sttDownloadBtn.style.display = 'none';
-      sttDeleteBtn.style.display = 'inline-block';
-    } else {
-      sttBadge.textContent = 'Not downloaded';
-      sttBadge.className = 'st-stt-badge st-stt-badge--warning';
-      sttDownloadBtn.style.display = 'inline-block';
-      sttDeleteBtn.style.display = 'none';
-    }
-    sttProgressContainer.style.display = 'none';
-  }
-
-  checkModelCached().then(({ cached }) => setSttStatus(cached)).catch(() => setSttStatus(false));
-
-  sttDownloadBtn.addEventListener('click', async () => {
-    sttDownloadBtn.disabled = true;
-    sttDownloadBtn.textContent = 'Downloading...';
-    sttProgressContainer.style.display = 'flex';
-    sttProgressFill.style.width = '0%';
-    sttProgressText.textContent = '0%';
-
-    const fileProgress = {};
-
-    try {
-      await preDownloadModel((progress) => {
-        if (progress.status === 'progress' && progress.file) {
-          fileProgress[progress.file] = progress.progress || 0;
-          const total = Object.values(fileProgress);
-          const avg = total.reduce((a, b) => a + b, 0) / total.length;
-          const pct = Math.round(avg);
-          sttProgressFill.style.width = pct + '%';
-          sttProgressText.textContent = pct + '%';
-        } else if (progress.status === 'done') {
-          sttProgressFill.style.width = '100%';
-          sttProgressText.textContent = '100%';
-        }
-      });
-      showToast('Voice model downloaded successfully');
-      setSttStatus(true);
-    } catch (err) {
-      console.warn('Voice model download failed:', err);
-      showToast('Could not download voice model. Please try again.', 'error');
-      setSttStatus(false);
-    } finally {
-      sttDownloadBtn.disabled = false;
-      sttDownloadBtn.textContent = 'Download Voice Model';
-    }
-  });
-
-  sttDeleteBtn.addEventListener('click', async () => {
-    if (!confirm('Delete the cached voice model? You will need to re-download it to use voice input.')) return;
-    try {
-      await deleteModelCache();
-      showToast('Voice model cache deleted');
-      setSttStatus(false);
-    } catch (err) {
-      console.warn('Delete voice model cache failed:', err);
-      showToast('Could not delete voice model cache. Please try again.', 'error');
-    }
-  });
-}
-
-/** Wire up AI assistant settings (connection status, features, usage, save) */
-async function setupAiSection(container) {
-  const aiConnectionStatus = container.querySelector('#ai-connection-status');
-  const aiDailyLimit = container.querySelector('#ai-daily-limit');
-  const aiMonthlyLimit = container.querySelector('#ai-monthly-limit');
-  const aiSaveBtn = container.querySelector('#ai-save-btn');
-  const aiUsageStats = container.querySelector('#ai-usage-stats');
-
-  async function loadAiSettings() {
-    try {
-      const settings = await getAiSettings();
-      if (settings.configured) {
-        aiConnectionStatus.textContent = 'Connected via Google Cloud Vertex AI';
-        aiConnectionStatus.className = 'ai-key-status ai-key-status--ok';
-      } else {
-        aiConnectionStatus.textContent = 'Not configured \u2014 set VERTEX_PROJECT_ID on the server';
-        aiConnectionStatus.className = 'ai-key-status ai-key-status--warning';
-      }
-      aiDailyLimit.value = settings.dailyLimit || 0;
-      aiMonthlyLimit.value = settings.monthlyLimit || 0;
-
-      const feats = settings.features || {};
-      container.querySelector('#ai-feat-cleanup').checked = feats.cleanup !== false;
-      container.querySelector('#ai-feat-matching').checked = feats.matching !== false;
-      container.querySelector('#ai-feat-allergens').checked = feats.allergens !== false;
-      container.querySelector('#ai-feat-scaling').checked = feats.scaling !== false;
-    } catch {
-      aiConnectionStatus.textContent = 'Failed to load AI settings';
-      aiConnectionStatus.className = 'ai-key-status ai-key-status--warning';
-    }
-  }
-
-  async function loadAiUsage() {
-    try {
-      const usage = await getAiUsage();
-      const dailyLabel = usage.limits.daily > 0 ? ` / ${usage.limits.daily}` : '';
-      const monthlyLabel = usage.limits.monthly > 0 ? ` / ${usage.limits.monthly}` : '';
-      aiUsageStats.innerHTML = `
-        <div class="ai-usage-row">
-          <span class="ai-usage-label">Today</span>
-          <span class="ai-usage-value">${usage.today.requests}${dailyLabel} requests</span>
-          <span class="ai-usage-tokens">${(usage.today.tokens_in + usage.today.tokens_out).toLocaleString()} tokens</span>
-        </div>
-        <div class="ai-usage-row">
-          <span class="ai-usage-label">This month</span>
-          <span class="ai-usage-value">${usage.month.requests}${monthlyLabel} requests</span>
-          <span class="ai-usage-tokens">${(usage.month.tokens_in + usage.month.tokens_out).toLocaleString()} tokens</span>
-        </div>
-      `;
-    } catch {
-      aiUsageStats.innerHTML = '<p class="ai-usage-empty">No usage data yet</p>';
-    }
-  }
-
-  aiSaveBtn.addEventListener('click', async () => {
-    aiSaveBtn.disabled = true;
-    aiSaveBtn.textContent = 'Saving...';
-
-    const body = {
-      features: {
-        cleanup: container.querySelector('#ai-feat-cleanup').checked,
-        matching: container.querySelector('#ai-feat-matching').checked,
-        allergens: container.querySelector('#ai-feat-allergens').checked,
-        scaling: container.querySelector('#ai-feat-scaling').checked,
-      },
-      dailyLimit: parseInt(aiDailyLimit.value) || 0,
-      monthlyLimit: parseInt(aiMonthlyLimit.value) || 0,
-    };
-
-    try {
-      await saveAiSettings(body);
-      showToast('AI settings saved');
-      await loadAiSettings();
-      await loadAiUsage();
-    } catch (err) {
-      console.warn('Save AI settings failed:', err);
-      showToast('Could not save AI settings. Please try again.', 'error');
-    } finally {
-      aiSaveBtn.disabled = false;
-      aiSaveBtn.textContent = 'Save AI Settings';
-    }
-  });
-
-  await loadAiSettings();
-  await loadAiUsage();
-}
-
 /** Wire up Google Calendar OAuth settings */
 async function setupGoogleCalendarSection(container) {
   const gcalConnectBtn = container.querySelector('#gcal-connect-btn');
@@ -596,20 +417,20 @@ async function setupGoogleCalendarSection(container) {
       gcalNotConfigured.style.display = 'none';
 
       if (settings.connected) {
-        gcalStatusBanner.innerHTML = '<p class="ai-key-status ai-key-status--ok" style="margin-bottom: var(--space-md);">Connected to Google Calendar</p>';
+        gcalStatusBanner.innerHTML = '<p class="st-status st-status--ok" style="margin-bottom: var(--space-md);">Connected to Google Calendar</p>';
         gcalConnectBtn.style.display = 'none';
         gcalDisconnectBtn.style.display = 'inline-block';
         gcalCalendarPicker.style.display = 'block';
         await loadCalendarList(settings.calendarId);
       } else {
-        gcalStatusBanner.innerHTML = '<p class="ai-key-status ai-key-status--warning" style="margin-bottom: var(--space-md);">Not connected \u2014 click "Connect Google Calendar" below</p>';
+        gcalStatusBanner.innerHTML = '<p class="st-status st-status--warning" style="margin-bottom: var(--space-md);">Not connected \u2014 click "Connect Google Calendar" below</p>';
         gcalConnectBtn.style.display = 'inline-block';
         gcalConnectBtn.disabled = false;
         gcalDisconnectBtn.style.display = 'none';
         gcalCalendarPicker.style.display = 'none';
       }
     } catch {
-      gcalStatusBanner.innerHTML = '<p class="ai-key-status ai-key-status--warning" style="margin-bottom: var(--space-md);">Failed to load settings</p>';
+      gcalStatusBanner.innerHTML = '<p class="st-status st-status--warning" style="margin-bottom: var(--space-md);">Failed to load settings</p>';
     }
   }
 
@@ -771,108 +592,6 @@ export async function renderSettings(container) {
 
       <section class="st-section">
         <button class="st-section-toggle" aria-expanded="true">
-          <span class="st-section-title">AI Assistant</span>
-          <span class="st-chevron" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><polyline points="6 9 12 15 18 9"/></svg>
-          </span>
-        </button>
-        <div class="st-section-body">
-          <p class="ak-intro">
-            AI features powered by Google Cloud Vertex AI &mdash; Claude Haiku for text commands,
-            Gemini Flash for vision and voice. No API key needed; authenticated via the server's GCP service account.
-          </p>
-          <div class="card" style="padding: var(--space-md);">
-            <h3 class="st-card-heading">Connection</h3>
-            <p id="ai-connection-status" class="ai-key-status"></p>
-
-            <h3 class="st-card-heading" style="margin-top: var(--space-lg);">Usage Limits</h3>
-            <div class="ai-limits-row">
-              <div class="st-form-group">
-                <label class="st-label" for="ai-daily-limit">Daily limit (0 = unlimited)</label>
-                <input type="number" id="ai-daily-limit" class="input ai-limit-input" min="0" value="0">
-              </div>
-              <div class="st-form-group">
-                <label class="st-label" for="ai-monthly-limit">Monthly limit (0 = unlimited)</label>
-                <input type="number" id="ai-monthly-limit" class="input ai-limit-input" min="0" value="0">
-              </div>
-            </div>
-
-            <h3 class="st-card-heading" style="margin-top: var(--space-lg);">Features</h3>
-            <div class="ai-features-list">
-              <label class="nt-toggle-label">
-                <input type="checkbox" id="ai-feat-cleanup" class="nt-checkbox" checked>
-                <span class="nt-toggle-text">Recipe cleanup</span>
-              </label>
-              <label class="nt-toggle-label">
-                <input type="checkbox" id="ai-feat-matching" class="nt-checkbox" checked>
-                <span class="nt-toggle-text">Smart ingredient matching</span>
-              </label>
-              <label class="nt-toggle-label">
-                <input type="checkbox" id="ai-feat-allergens" class="nt-checkbox" checked>
-                <span class="nt-toggle-text">Allergen verification</span>
-              </label>
-              <label class="nt-toggle-label">
-                <input type="checkbox" id="ai-feat-scaling" class="nt-checkbox" checked>
-                <span class="nt-toggle-text">Smart recipe scaling</span>
-              </label>
-            </div>
-
-            <h3 class="st-card-heading" style="margin-top: var(--space-lg);">Usage</h3>
-            <div id="ai-usage-stats" class="ai-usage-stats">
-              <div class="loading">Loading...</div>
-            </div>
-
-            <div class="st-form-actions">
-              <button id="ai-save-btn" class="btn btn-primary">Save AI Settings</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="st-section">
-        <button class="st-section-toggle" aria-expanded="true">
-          <span class="st-section-title">Voice Input</span>
-          <span class="st-chevron" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><polyline points="6 9 12 15 18 9"/></svg>
-          </span>
-        </button>
-        <div class="st-section-body">
-          <p class="ak-intro">
-            Voice input can use a local Whisper model (works offline) or cloud-based Gemini transcription (more accurate, requires internet).
-          </p>
-          <div class="card" style="padding: var(--space-md); margin-bottom: var(--space-md);">
-            <h3 class="st-card-heading">Voice Mode</h3>
-            <div class="ai-features-list">
-              <label class="nt-toggle-label">
-                <input type="radio" name="voice-mode" value="local" id="voice-mode-local" class="nt-checkbox" checked>
-                <span class="nt-toggle-text">Local (Whisper, works offline)</span>
-              </label>
-              <label class="nt-toggle-label">
-                <input type="radio" name="voice-mode" value="cloud" id="voice-mode-cloud" class="nt-checkbox">
-                <span class="nt-toggle-text">Cloud (Gemini, more accurate)</span>
-              </label>
-            </div>
-          </div>
-          <div class="card" style="padding: var(--space-md);">
-            <div id="stt-status-row" class="st-stt-status-row">
-              <span id="stt-status-badge" class="st-stt-badge st-stt-badge--warning">Checking...</span>
-            </div>
-            <div id="stt-progress-container" class="st-stt-progress-container" style="display:none;">
-              <div class="st-stt-progress">
-                <div class="st-stt-progress-fill" id="stt-progress-fill"></div>
-              </div>
-              <span id="stt-progress-text" class="st-stt-progress-text">0%</span>
-            </div>
-            <div class="st-form-actions">
-              <button id="stt-download-btn" class="btn btn-primary">Download Voice Model</button>
-              <button id="stt-delete-btn" class="btn btn-ghost" style="color:var(--danger); display:none;">Delete Cached Model</button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="st-section">
-        <button class="st-section-toggle" aria-expanded="true">
           <span class="st-section-title">Google Calendar</span>
           <span class="st-chevron" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16"><polyline points="6 9 12 15 18 9"/></svg>
@@ -886,7 +605,7 @@ export async function renderSettings(container) {
           <div class="card" style="padding: var(--space-md);">
             <div id="gcal-status-banner"></div>
 
-            <p id="gcal-not-configured" class="ai-key-status ai-key-status--warning" style="display:none;">
+            <p id="gcal-not-configured" class="st-status st-status--warning" style="display:none;">
               Google Calendar integration is not available &mdash; the server is missing the required configuration.
             </p>
 
@@ -1135,8 +854,6 @@ export async function renderSettings(container) {
   await setupAllergenKeywordsSection(container);
   await setupDayPhasesSection(container);
   await setupNotificationsSection(container);
-  setupVoiceInputSection(container);
-  await setupAiSection(container);
   await setupGoogleCalendarSection(container);
   setupBackupSection(container);
 }

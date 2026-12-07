@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Unit tests for services/ai/aiTools.js
- * Tests tool definitions and handler preview/execute paths.
+ * Tests for services/mcp/tools.js: the tool registry and handlers the
+ * Claude connector serves (preview and execute paths).
  */
 
 const { createTestApp } = require('./helpers/setupTestApp');
@@ -10,8 +10,8 @@ const { createTestApp } = require('./helpers/setupTestApp');
 let db, cleanup;
 
 beforeAll(async () => {
-  try { delete require.cache[require.resolve('../services/ai/aiTools')]; } catch {}
-  try { delete require.cache[require.resolve('../services/ai/aiHistory')]; } catch {}
+  try { delete require.cache[require.resolve('../services/mcp/tools')]; } catch {}
+  try { delete require.cache[require.resolve('../services/mcp/history')]; } catch {}
 
   const ctx = await createTestApp();
   db = ctx.db;
@@ -21,79 +21,36 @@ beforeAll(async () => {
 afterAll(async () => await cleanup());
 
 function getTools() {
-  delete require.cache[require.resolve('../services/ai/aiTools')];
-  delete require.cache[require.resolve('../services/ai/aiHistory')];
-  return require('../services/ai/aiTools');
+  delete require.cache[require.resolve('../services/mcp/tools')];
+  delete require.cache[require.resolve('../services/mcp/history')];
+  return require('../services/mcp/tools');
 }
 
-// ─── Tool Definitions ───────────────────────────────────────────────────────
+// ─── Tool Registry ──────────────────────────────────────────────────────────
 
-describe('getToolDefinitions', () => {
-  test('returns all 55 tools', () => {
-    const { getToolDefinitions } = getTools();
-    const tools = getToolDefinitions();
-    expect(tools).toHaveLength(60);
-  });
-
-  test('each tool has name, description, and input_schema', () => {
-    const { getToolDefinitions } = getTools();
-    for (const tool of getToolDefinitions()) {
-      expect(tool.name).toBeDefined();
+describe('tool registry', () => {
+  test('every tool has a name, description, object schema and handler', () => {
+    const { TOOL_REGISTRY, getImplementedTools } = getTools();
+    expect(getImplementedTools()).toHaveLength(TOOL_REGISTRY.length);
+    for (const tool of TOOL_REGISTRY) {
+      expect(typeof tool.name).toBe('string');
       expect(typeof tool.description).toBe('string');
-      expect(tool.input_schema).toBeDefined();
       expect(tool.input_schema.type).toBe('object');
     }
   });
 
-  test('includes expected tool names', () => {
-    const { getToolDefinitions } = getTools();
-    const names = getToolDefinitions().map(t => t.name);
-    expect(names).toContain('create_menu');
-    expect(names).toContain('create_dish');
-    expect(names).toContain('create_task');
-    expect(names).toContain('add_dish_to_menu');
-    expect(names).toContain('cleanup_recipe');
-    expect(names).toContain('check_allergens');
-    expect(names).toContain('scale_recipe');
-    expect(names).toContain('convert_units');
-    expect(names).toContain('add_service_note');
-    expect(names).toContain('search_dishes');
-    expect(names).toContain('lookup_dish');
-    expect(names).toContain('lookup_menu');
-    expect(names).toContain('search_ingredients');
-    expect(names).toContain('search_tasks');
-    expect(names).toContain('search_service_notes');
-    expect(names).toContain('get_shopping_list');
-    expect(names).toContain('get_system_summary');
+  // readOnly becomes the connector's readOnlyHint: a client may run such a
+  // tool without asking. A tool that changes data must never carry it.
+  test('only tools that change nothing are marked readOnly', () => {
+    const { TOOL_REGISTRY } = getTools();
+    const READ = /^(search|lookup|list|get|suggest|check|scale|convert|dietary|query|find)_/;
+    const WRITE = /^(create|update|delete|add|remove|toggle|complete|batch|move|merge|duplicate|generate|cleanup)_/;
+    for (const tool of TOOL_REGISTRY) {
+      expect([tool.name, READ.test(tool.name) || WRITE.test(tool.name)]).toEqual([tool.name, true]);
+      expect([tool.name, !!tool.readOnly]).toEqual([tool.name, READ.test(tool.name)]);
+    }
   });
 });
-
-// ─── isAutoApproved ─────────────────────────────────────────────────────────
-
-describe('isAutoApproved', () => {
-  test('returns true for auto-approved tools', () => {
-    const { isAutoApproved } = getTools();
-    expect(isAutoApproved('search_dishes')).toBe(true);
-    expect(isAutoApproved('create_task')).toBe(true);
-    expect(isAutoApproved('add_service_note')).toBe(true);
-    expect(isAutoApproved('lookup_dish')).toBe(true);
-    expect(isAutoApproved('get_system_summary')).toBe(true);
-  });
-
-  test('returns false for tools requiring confirmation', () => {
-    const { isAutoApproved } = getTools();
-    expect(isAutoApproved('create_menu')).toBe(false);
-    expect(isAutoApproved('create_dish')).toBe(false);
-    expect(isAutoApproved('add_dish_to_menu')).toBe(false);
-    expect(isAutoApproved('cleanup_recipe')).toBe(false);
-  });
-
-  test('returns false for unknown tools', () => {
-    const { isAutoApproved } = getTools();
-    expect(isAutoApproved('nonexistent')).toBe(false);
-  });
-});
-
 // ─── Handler: create_menu ───────────────────────────────────────────────────
 
 describe('create_menu handler', () => {
