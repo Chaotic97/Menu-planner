@@ -168,6 +168,29 @@ const MIGRATIONS = [
     version: 3,
     sql: 'ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS in_stock INTEGER NOT NULL DEFAULT 0',
   },
+  {
+    // Claude connector: OAuth clients and tokens for the /mcp endpoint.
+    version: 4,
+    sql: `
+      CREATE TABLE IF NOT EXISTS oauth_clients (
+        id                 SERIAL PRIMARY KEY,
+        client_id          TEXT NOT NULL UNIQUE,
+        client_secret_hash TEXT DEFAULT NULL,
+        client_name        TEXT NOT NULL DEFAULT '',
+        redirect_uris      TEXT NOT NULL DEFAULT '[]',
+        created_at         TIMESTAMP DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS oauth_tokens (
+        id         SERIAL PRIMARY KEY,
+        client_id  TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        kind       TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+        expires_at TIMESTAMP NOT NULL,
+        created_at TIMESTAMP DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
+    `,
+  },
 ];
 
 async function runMigrations(pool) {

@@ -45,3 +45,28 @@ describe('clock — kitchen-local date', () => {
     expect(addDays('2026-11-09', 7)).toBe('2026-11-16');
   });
 });
+
+describe('clock — kitchen timezone (Claude connector)', () => {
+  const { clockInTimeZone, runWithClock, isValidTimeZone } = require('../services/clock');
+
+  test('gives the local date and time in a timezone', () => {
+    // 02:30 UTC on 8 Dec is still the evening of 7 Dec in New York
+    const at = new Date('2026-12-08T02:30:00Z');
+    expect(clockInTimeZone('America/New_York', at)).toEqual({ date: '2026-12-07', time: '21:30' });
+    expect(clockInTimeZone('Asia/Tokyo', at)).toEqual({ date: '2026-12-08', time: '11:30' });
+  });
+
+  test('unknown zones give no clock, so callers fall back to UTC', () => {
+    expect(isValidTimeZone('Mars/Olympus')).toBe(false);
+    expect(isValidTimeZone(undefined)).toBe(false);
+    expect(clockInTimeZone('Mars/Olympus')).toEqual({ date: null, time: null });
+  });
+
+  test('runWithClock makes today() and nowHHMM() answer from that clock', async () => {
+    await runWithClock({ date: '2026-12-07', time: '21:30' }, async () => {
+      await Promise.resolve();
+      expect(today()).toBe('2026-12-07');
+      expect(nowHHMM()).toBe('21:30');
+    });
+  });
+});

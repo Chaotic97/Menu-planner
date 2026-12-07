@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
-INSERT INTO schema_version (version) VALUES (3);
+INSERT INTO schema_version (version) VALUES (4);
 
 -- ─── Core Tables ────────────────────────────────────────────────────────────
 
@@ -245,6 +245,27 @@ CREATE TABLE IF NOT EXISTS passkey_credentials (
     transports TEXT DEFAULT '[]',
     created_at TIMESTAMP DEFAULT NOW()
 );
+
+-- ─── Claude connector (OAuth for the /mcp endpoint) ────────────────────────
+
+CREATE TABLE IF NOT EXISTS oauth_clients (
+    id                 SERIAL PRIMARY KEY,
+    client_id          TEXT NOT NULL UNIQUE,
+    client_secret_hash TEXT DEFAULT NULL,
+    client_name        TEXT NOT NULL DEFAULT '',
+    redirect_uris      TEXT NOT NULL DEFAULT '[]',
+    created_at         TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+    id         SERIAL PRIMARY KEY,
+    client_id  TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    expires_at TIMESTAMP NOT NULL,
+    created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
 
 -- ─── AI System ──────────────────────────────────────────────────────────────
 

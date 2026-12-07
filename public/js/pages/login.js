@@ -1,6 +1,25 @@
 import { authSetup, authLogin, authForgot, authReset, getPasskeyLoginOptions, verifyPasskeyLogin } from '../api.js';
 import { startAuthentication } from '/js/lib/simplewebauthn-browser/index.js';
 
+/**
+ * Where to go once signed in. Normally Today; but when the sign-in started
+ * from connecting Claude (routes/oauth.js), go back to that approval page.
+ * Only a same-origin /oauth/authorize path is accepted.
+ */
+function afterLogin() {
+  let next = null;
+  try {
+    next = sessionStorage.getItem('ps_after_login');
+    sessionStorage.removeItem('ps_after_login');
+  } catch { /* storage unavailable */ }
+  if (typeof next === 'string' && next.startsWith('/oauth/authorize?')) {
+    window.location.assign(next);
+    return;
+  }
+  window.location.hash = '#/today';
+  window.location.reload();
+}
+
 export function renderLogin(container, mode = 'login', options = {}) {
   // mode: 'setup', 'login', 'forgot', 'reset'
   const token = new URLSearchParams(window.location.hash.split('?')[1] || '').get('token');
@@ -101,8 +120,7 @@ export function renderLogin(container, mode = 'login', options = {}) {
             const opts = await getPasskeyLoginOptions();
             const authResp = await startAuthentication(opts);
             await verifyPasskeyLogin(authResp);
-            window.location.hash = '#/today';
-            window.location.reload();
+            afterLogin();
           } catch (err) {
             showError(err.message || 'Passkey login failed.');
             passkeyBtn.disabled = false;
@@ -173,15 +191,13 @@ export function renderLogin(container, mode = 'login', options = {}) {
         }
 
         await authSetup({ password, email });
-        window.location.hash = '#/today';
-        window.location.reload();
+        afterLogin();
 
       } else if (mode === 'login') {
         const password = document.getElementById('login-password').value;
 
         await authLogin({ password });
-        window.location.hash = '#/today';
-        window.location.reload();
+        afterLogin();
 
       } else if (mode === 'forgot') {
         const email = document.getElementById('forgot-email').value;

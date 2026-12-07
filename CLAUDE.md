@@ -15,6 +15,7 @@ Chef-focused menu planning app: dishes with costed ingredients → menus → EU 
 | Database | PostgreSQL via pg (node-postgres) | Self-hosted on the app VM, async queries via Pool |
 | Real-time | WebSocket (ws) | Broadcasts on every CRUD mutation |
 | Auth | bcrypt + @simplewebauthn (server/browser) v13 | Password + passkey (WebAuthn) login |
+| Claude connector | MCP server (@modelcontextprotocol/sdk) at `/mcp` + built-in OAuth 2.1 | Use PlateStack from Claude chat / any MCP client |
 | AI (text) | Claude Haiku via @anthropic-ai/vertex-sdk | Function calling, context-aware command bar, GCP ADC auth |
 | AI (vision/voice) | Gemini 2.5 Flash via @google-cloud/vertexai | Chef sheet OCR, image extraction, voice transcription |
 | CSS | Single stylesheet | `public/css/style.css`, CSS custom properties |
@@ -41,7 +42,8 @@ db/seed-pg.sql               — Allergen keyword seed data
 middleware/                   — auth.js, asyncHandler.js, rateLimit.js
 services/                    — Business logic (allergens, costs, importers, exporters)
 services/ai/                 — aiService.js, aiTools.js, aiContext.js, aiHistory.js
-routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, ai, calendar
+services/mcp/                — mcpServer.js (tools over MCP), oauthStore.js (connector OAuth)
+routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, ai, calendar, oauth (root: /.well-known, /oauth/*), mcp (root: /mcp)
 public/index.html            — SPA shell with sidebar + mobile bottom tab bar
 public/js/app.js             — Hash router, auth, theme, sidebar state
 public/js/api.js             — SOLE HTTP layer (never call fetch() elsewhere)
@@ -100,6 +102,12 @@ tests/helpers/               — setupTestApp.js, auth.js
 - **Ingredient categories**: `INGREDIENT_CATEGORIES` in `public/js/data/units.js` must match the CHECK constraint in `schema-pg.sql` and `VALID_CATEGORIES` in `routes/ingredients.js`.
 - **Soft deletes**: Records with `deleted_at` older than 7 days are hard-deleted on startup.
 
+### Claude connector (MCP)
+- `POST /mcp` (stateless Streamable HTTP) exposes the `aiTools.js` handlers as MCP tools (`services/mcp/mcpServer.js`). Tools with `autoApprove` are `readOnlyHint`; `delete_*` / `remove_*` / `merge_*` / `cleanup_recipe` / `undo_change` are `destructiveHint`. Stubs the in-app model used to finish are hidden (`HIDDEN`).
+- Auth is our own OAuth 2.1 server (`routes/oauth.js`): discovery at `/.well-known/oauth-*`, dynamic client registration, PKCE S256 required, 1 h access / 60-day rotating refresh tokens. Approval needs a signed-in session; signed-out users go through `/app#/login` and `afterLogin()` returns them (only to `/oauth/authorize?`).
+- No browser sends `X-Client-Date` on connector calls: "today" comes from the `kitchen_timezone` setting saved at approval (`clockInTimeZone()` / `runWithClock()` in `services/clock.js`).
+- These routes are mounted at the root, outside `/api`, so `authMiddleware` does not cover them — each checks auth itself.
+
 ### Session & Auth
 - Login route must call `req.session.save(cb)` before `res.json()` — do not remove.
 - Public endpoints: add to `PUBLIC_PATHS` in `middleware/auth.js`.
@@ -137,6 +145,7 @@ tests/helpers/               — setupTestApp.js, auth.js
 | `ai_usage` | Token tracking per API call |
 | `ai_conversations` / `ai_messages` | Chat drawer, 7-day auto-purge |
 | `passkey_credentials` | WebAuthn credentials (id, public_key, counter, transports) |
+| `oauth_clients` / `oauth_tokens` | Claude connector: registered clients, SHA-256 of access/refresh tokens |
 
 ## EU 14 Allergens
 celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, mustard, nuts, peanuts, sesame, soy, sulphites

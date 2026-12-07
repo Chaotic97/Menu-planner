@@ -21,3 +21,6 @@ globs: ["services/ai/**", "routes/ai.js", "public/js/components/commandBar.js", 
 
 ## Future: AI task timing
 Schema is structured for `estimated_duration` and `suggested_start_time` columns on `tasks` table — deliberately deferred.
+
+## Claude connector (MCP)
+The same handlers are served to Claude over MCP (`services/mcp/mcpServer.js`, `routes/mcp.js`). A new tool here appears in the connector automatically; mark read-only tools `autoApprove: true` (they become `readOnlyHint`). A handler whose execute path only returns "done" and relied on Haiku to write the answer must be added to `HIDDEN` in `mcpServer.js`. Resolve ids with `resolveDish` / `resolveMenu` / `resolveIngredient`: they return null for ids that match no live record.

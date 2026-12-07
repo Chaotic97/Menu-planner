@@ -1203,7 +1203,9 @@ const handlers = {
       'SELECT id, type, text, sort_order FROM dish_directions WHERE dish_id = ? ORDER BY sort_order'
     ).all(dishId);
 
-    if (!directions.length && !dish.chefs_notes) {
+    // Writing steps for a dish that has none is fine when they are supplied
+    // (the Claude connector); only the in-app clean-up needs existing text.
+    if (!directions.length && !dish.chefs_notes && !input.cleaned_directions) {
       return { description: 'No directions to clean up', message: 'This dish has no directions or chef\'s notes to clean up.' };
     }
 
@@ -3273,49 +3275,37 @@ const handlers = {
 
 // ─── Helper Functions ─────────────────────────────────────────────
 
+// An id must name a live record; otherwise fall back to a fuzzy name match.
+// (An id that matched nothing used to pass through, so updates "succeeded"
+// while changing nothing.)
 async function resolveDish(db, input) {
-  let dishId = input.dish_id;
-  let dishName = input.dish_name;
-  if (!dishId && dishName) {
-    const dish = await db.prepare("SELECT id, name FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${dishName}%`);
-    if (dish) { dishId = dish.id; dishName = dish.name; }
+  if (input.dish_id) {
+    const dish = await db.prepare('SELECT id, name FROM dishes WHERE id = ? AND deleted_at IS NULL').get(input.dish_id);
+    return dish ? { dishId: dish.id, dishName: dish.name } : null;
   }
-  if (dishId && !dishName) {
-    const dish = await db.prepare('SELECT name FROM dishes WHERE id = ? AND deleted_at IS NULL').get(dishId);
-    if (dish) dishName = dish.name;
-  }
-  if (!dishId) return null;
-  return { dishId, dishName };
+  if (!input.dish_name) return null;
+  const dish = await db.prepare("SELECT id, name FROM dishes WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.dish_name}%`);
+  return dish ? { dishId: dish.id, dishName: dish.name } : null;
 }
 
 async function resolveMenu(db, input) {
-  let menuId = input.menu_id;
-  let menuName = input.menu_name;
-  if (!menuId && menuName) {
-    const menu = await db.prepare("SELECT id, name FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${menuName}%`);
-    if (menu) { menuId = menu.id; menuName = menu.name; }
+  if (input.menu_id) {
+    const menu = await db.prepare('SELECT id, name FROM menus WHERE id = ? AND deleted_at IS NULL').get(input.menu_id);
+    return menu ? { menuId: menu.id, menuName: menu.name } : null;
   }
-  if (menuId && !menuName) {
-    const menu = await db.prepare('SELECT name FROM menus WHERE id = ? AND deleted_at IS NULL').get(menuId);
-    if (menu) menuName = menu.name;
-  }
-  if (!menuId) return null;
-  return { menuId, menuName };
+  if (!input.menu_name) return null;
+  const menu = await db.prepare("SELECT id, name FROM menus WHERE name ILIKE ? AND deleted_at IS NULL LIMIT 1").get(`%${input.menu_name}%`);
+  return menu ? { menuId: menu.id, menuName: menu.name } : null;
 }
 
 async function resolveIngredient(db, input) {
-  let ingredientId = input.ingredient_id;
-  let ingredientName = input.ingredient_name;
-  if (!ingredientId && ingredientName) {
-    const ing = await db.prepare("SELECT id, name FROM ingredients WHERE name ILIKE ? LIMIT 1").get(`%${ingredientName}%`);
-    if (ing) { ingredientId = ing.id; ingredientName = ing.name; }
+  if (input.ingredient_id) {
+    const ing = await db.prepare('SELECT id, name FROM ingredients WHERE id = ?').get(input.ingredient_id);
+    return ing ? { ingredientId: ing.id, ingredientName: ing.name } : null;
   }
-  if (ingredientId && !ingredientName) {
-    const ing = await db.prepare('SELECT name FROM ingredients WHERE id = ?').get(ingredientId);
-    if (ing) ingredientName = ing.name;
-  }
-  if (!ingredientId) return null;
-  return { ingredientId, ingredientName };
+  if (!input.ingredient_name) return null;
+  const ing = await db.prepare("SELECT id, name FROM ingredients WHERE name ILIKE ? LIMIT 1").get(`%${input.ingredient_name}%`);
+  return ing ? { ingredientId: ing.id, ingredientName: ing.name } : null;
 }
 
 function getNextMonday() {
@@ -3342,8 +3332,14 @@ async function executeToolHandler(toolName, input, opts) {
   return await handler(input, opts || {});
 }
 
+/** Every tool definition that has a handler (used by the Claude connector, services/mcp). */
+function getImplementedTools() {
+  return TOOL_REGISTRY.filter(tool => typeof handlers[tool.name] === 'function');
+}
+
 module.exports = {
   getToolDefinitions,
+  getImplementedTools,
   executeToolHandler,
   isAutoApproved,
 };

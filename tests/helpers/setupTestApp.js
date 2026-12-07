@@ -53,6 +53,9 @@ async function createTestApp() {
     '../../services/allergenDetector', '../../services/shoppingListGenerator',
     '../../services/prepTaskGenerator', '../../services/taskGenerator',
     '../../services/specialsExporter',
+    '../../routes/oauth', '../../routes/mcp',
+    '../../services/mcp/oauthStore', '../../services/mcp/mcpServer',
+    '../../services/ai/aiTools', '../../services/ai/aiHistory',
   ];
   for (const mod of modulesToClear) {
     try { delete require.cache[require.resolve(mod)]; } catch {}
@@ -86,6 +89,8 @@ async function createTestApp() {
   app.use('/api/today', require('../../routes/today'));
   app.use('/api/service-notes', require('../../routes/serviceNotes'));
   app.use('/api/notifications', require('../../routes/notifications'));
+  app.use(require('../../routes/oauth'));
+  app.use(require('../../routes/mcp'));
 
   app.use((err, req, res, _next) => {
     res.status(err.status || 500).json({ error: err.message });

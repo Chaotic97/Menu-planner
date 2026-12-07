@@ -1,0 +1,274 @@
+'use strict';
+
+// Claude connector: OAuth sign-in (routes/oauth.js) and the MCP endpoint (routes/mcp.js).
+
+jest.mock('../../middleware/rateLimit', () => ({
+  createRateLimit: () => (_req, _res, next) => next(),
+}));
+
+const crypto = require('crypto');
+const request = require('supertest');
+const { createTestApp } = require('../helpers/setupTestApp');
+const { loginAgent } = require('../helpers/auth');
+const { clockInTimeZone } = require('../../services/clock');
+
+const REDIRECT = 'https://claude.ai/api/mcp/auth_callback';
+
+let app, db, broadcasts, cleanup, agent;
+
+beforeAll(async () => {
+  const ctx = await createTestApp();
+  ({ app, db, broadcasts, cleanup } = ctx);
+  agent = await loginAgent(app);
+});
+
+afterAll(() => cleanup());
+
+// ─── Helpers ────────────────────────────────────────────────────────────────
+
+function pkcePair() {
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  return { verifier, challenge };
+}
+
+async function registerClient(body = {}) {
+  const res = await request(app).post('/oauth/register')
+    .send({ client_name: 'Claude', redirect_uris: [REDIRECT], ...body })
+    .expect(201);
+  return res.body;
+}
+
+function authorizeQuery(clientId, challenge, extra = {}) {
+  return new URLSearchParams({
+    response_type: 'code', client_id: clientId, redirect_uri: REDIRECT,
+    code_challenge: challenge, code_challenge_method: 'S256', state: 'xyz', ...extra,
+  }).toString();
+}
+
+/** Approve on the consent page as the signed-in user; returns the redirect URL. */
+async function approve(clientId, challenge, { decision = 'allow', timezone = 'America/New_York' } = {}) {
+  const page = await agent.get(`/oauth/authorize?${authorizeQuery(clientId, challenge)}`).expect(200);
+  const csrf = page.text.match(/name="csrf" value="([^"]+)"/)[1];
+  const res = await agent.post('/oauth/authorize').type('form').send({
+    client_id: clientId, redirect_uri: REDIRECT, state: 'xyz',
+    code_challenge: challenge, code_challenge_method: 'S256',
+    csrf, timezone, decision,
+  }).expect(302);
+  return new URL(res.headers.location);
+}
+
+async function connect() {
+  const client = await registerClient();
+  const { verifier, challenge } = pkcePair();
+  const back = await approve(client.client_id, challenge);
+  const tokens = await request(app).post('/oauth/token').type('form').send({
+    grant_type: 'authorization_code', code: back.searchParams.get('code'),
+    redirect_uri: REDIRECT, client_id: client.client_id, code_verifier: verifier,
+  }).expect(200);
+  return { client, tokens: tokens.body };
+}
+
+let rpcId = 0;
+async function rpc(token, method, params = {}) {
+  const res = await request(app).post('/mcp')
+    .set('Authorization', `Bearer ${token}`)
+    .set('Accept', 'application/json, text/event-stream')
+    .send({ jsonrpc: '2.0', id: ++rpcId, method, params })
+    .expect(200);
+  return res.body;
+}
+
+const callTool = async (token, name, args) => (await rpc(token, 'tools/call', { name, arguments: args })).result;
+const dataOf = (result) => JSON.parse(result.content[0].text.split('\n\n').slice(1).join('\n\n'));
+
+// ─── Discovery ──────────────────────────────────────────────────────────────
+
+describe('Discovery', () => {
+  test('unauthenticated /mcp points the client at the resource metadata', async () => {
+    const res = await request(app).post('/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).expect(401);
+    expect(res.headers['www-authenticate']).toMatch(/^Bearer resource_metadata=".*\/\.well-known\/oauth-protected-resource\/mcp"/);
+  });
+
+  test('metadata documents name the endpoints', async () => {
+    const pr = await request(app).get('/.well-known/oauth-protected-resource/mcp').expect(200);
+    expect(pr.body.resource).toMatch(/\/mcp$/);
+    const as = await request(app).get('/.well-known/oauth-authorization-server').expect(200);
+    expect(as.body.authorization_endpoint).toMatch(/\/oauth\/authorize$/);
+    expect(as.body.token_endpoint).toMatch(/\/oauth\/token$/);
+    expect(as.body.registration_endpoint).toMatch(/\/oauth\/register$/);
+    expect(as.body.code_challenge_methods_supported).toEqual(['S256']);
+  });
+
+  test('a bad token is refused', async () => {
+    const res = await request(app).post('/mcp').set('Authorization', 'Bearer psk_nope')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).expect(401);
+    expect(res.headers['www-authenticate']).toMatch(/invalid_token/);
+  });
+});
+
+// ─── Sign-in ────────────────────────────────────────────────────────────────
+
+describe('OAuth sign-in', () => {
+  test('registration refuses plain-http redirect URIs except on localhost', async () => {
+    await request(app).post('/oauth/register').send({ redirect_uris: ['http://evil.example/cb'] }).expect(400);
+    await registerClient({ redirect_uris: ['http://localhost:6274/callback'] });
+  });
+
+  test('signed-out visitors are sent to the app login, then back', async () => {
+    const client = await registerClient();
+    const res = await request(app).get(`/oauth/authorize?${authorizeQuery(client.client_id, pkcePair().challenge)}`).expect(200);
+    expect(res.text).toContain('ps_after_login');
+    expect(res.text).toContain("location.replace('/app#/login')");
+    expect(res.text).not.toContain('name="csrf"');
+  });
+
+  test('an unregistered client or wrong redirect URI is shown an error, not redirected', async () => {
+    await agent.get(`/oauth/authorize?${authorizeQuery('psc_unknown', 'x')}`).expect(400);
+    const client = await registerClient();
+    await agent.get(`/oauth/authorize?${authorizeQuery(client.client_id, 'x', { redirect_uri: 'https://evil.example/cb' })}`).expect(400);
+  });
+
+  test('missing PKCE goes back to the client as an error', async () => {
+    const client = await registerClient();
+    const res = await agent.get(`/oauth/authorize?${authorizeQuery(client.client_id, '', { code_challenge_method: '' })}`).expect(302);
+    expect(new URL(res.headers.location).searchParams.get('error')).toBe('invalid_request');
+  });
+
+  test('deny returns access_denied', async () => {
+    const client = await registerClient();
+    const back = await approve(client.client_id, pkcePair().challenge, { decision: 'deny' });
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.get('state')).toBe('xyz');
+  });
+
+  test('a forged consent post (no CSRF token) is refused', async () => {
+    const client = await registerClient();
+    await agent.post('/oauth/authorize').type('form').send({
+      client_id: client.client_id, redirect_uri: REDIRECT, code_challenge: 'x',
+      code_challenge_method: 'S256', decision: 'allow', csrf: 'guess',
+    }).expect(400);
+  });
+
+  test('codes need the right PKCE verifier and work only once', async () => {
+    const client = await registerClient();
+    const { verifier, challenge } = pkcePair();
+    const back = await approve(client.client_id, challenge);
+    expect(back.origin + back.pathname).toBe(REDIRECT);
+    expect(back.searchParams.get('state')).toBe('xyz');
+    const code = back.searchParams.get('code');
+
+    const exchange = (v) => request(app).post('/oauth/token').type('form').send({
+      grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id: client.client_id, code_verifier: v,
+    });
+    const bad = await exchange(pkcePair().verifier).expect(400);
+    expect(bad.body.error).toBe('invalid_grant');
+    await exchange(verifier).expect(400); // the failed attempt used the code up
+  });
+
+  test('refresh tokens rotate', async () => {
+    const { client, tokens } = await connect();
+    const refresh = () => request(app).post('/oauth/token').type('form').send({
+      grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: client.client_id,
+    });
+    const next = await refresh().expect(200);
+    expect(next.body.access_token).toMatch(/^psk_/);
+    await refresh().expect(400);
+    await rpc(next.body.access_token, 'tools/list');
+  });
+
+  test('confidential clients must send their secret', async () => {
+    const client = await registerClient({ token_endpoint_auth_method: 'client_secret_post' });
+    expect(client.client_secret).toBeTruthy();
+    const { verifier, challenge } = pkcePair();
+    const back = await approve(client.client_id, challenge);
+    const body = { grant_type: 'authorization_code', code: back.searchParams.get('code'), client_id: client.client_id, code_verifier: verifier };
+    await request(app).post('/oauth/token').type('form').send(body).expect(401);
+  });
+
+  test('a revoked token stops working', async () => {
+    const { client, tokens } = await connect();
+    await request(app).post('/oauth/revoke').type('form')
+      .send({ token: tokens.access_token, client_id: client.client_id }).expect(200);
+    await request(app).post('/mcp').set('Authorization', `Bearer ${tokens.access_token}`)
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).expect(401);
+  });
+});
+
+// ─── MCP tools ──────────────────────────────────────────────────────────────
+
+describe('MCP endpoint', () => {
+  let token;
+  beforeAll(async () => { token = (await connect()).tokens.access_token; });
+
+  test('initialize describes PlateStack', async () => {
+    const res = await rpc(token, 'initialize', {
+      protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' },
+    });
+    expect(res.result.serverInfo.name).toBe('platestack');
+    expect(res.result.instructions).toMatch(/EU 14/);
+  });
+
+  test('tools/list exposes the tools with safety annotations', async () => {
+    const { tools } = (await rpc(token, 'tools/list')).result;
+    const byName = Object.fromEntries(tools.map(t => [t.name, t]));
+    expect(tools.length).toBeGreaterThan(50);
+    expect(byName.search_dishes.annotations.readOnlyHint).toBe(true);
+    expect(byName.delete_dish.annotations.destructiveHint).toBe(true);
+    expect(byName.create_dish.annotations.readOnlyHint).toBe(false);
+    expect(byName.cleanup_recipe.inputSchema.required).toContain('cleaned_directions');
+    expect(byName.undo_change).toBeDefined();
+    expect(byName.check_allergens).toBeUndefined(); // stub the in-app model used to finish
+    expect(byName.suggest_substitution).toBeUndefined();
+    expect(byName.scale_recipe).toBeDefined();
+    expect(JSON.stringify(tools)).not.toMatch(/from page context/);
+  });
+
+  test('create, find and undo a dish', async () => {
+    broadcasts.length = 0;
+    const created = await callTool(token, 'create_dish', { name: 'Connector Dumplings', category: 'starter' });
+    expect(created.isError).toBe(false);
+    const { entityId, undo_id } = dataOf(created);
+    expect(broadcasts).toContainEqual(expect.objectContaining({ type: 'dish_created', payload: { id: entityId } }));
+
+    const found = await callTool(token, 'search_dishes', { query: 'connector dump' });
+    expect(found.content[0].text).toContain('Connector Dumplings');
+
+    const undone = await callTool(token, 'undo_change', { undo_id });
+    expect(undone.isError).toBe(false);
+    const row = await db.prepare('SELECT deleted_at FROM dishes WHERE id = ?').get(entityId);
+    expect(row.deleted_at).not.toBeNull();
+  });
+
+  test('cleanup_recipe takes the steps Claude wrote', async () => {
+    const dish = dataOf(await callTool(token, 'create_dish', { name: 'Connector Congee' }));
+    const res = await callTool(token, 'cleanup_recipe', {
+      dish_id: dish.entityId,
+      cleaned_directions: [{ type: 'section', text: 'Base' }, { type: 'step', text: 'Simmer rice in stock for 90 minutes.' }],
+    });
+    expect(res.isError).toBe(false);
+    const steps = await db.prepare('SELECT type, text FROM dish_directions WHERE dish_id = ? ORDER BY sort_order').all(dish.entityId);
+    expect(steps).toEqual([{ type: 'section', text: 'Base' }, { type: 'step', text: 'Simmer rice in stock for 90 minutes.' }]);
+  });
+
+  test("'today' is the kitchen's day from the timezone saved at sign-in", async () => {
+    const tz = await db.prepare("SELECT value FROM settings WHERE key = 'kitchen_timezone'").get();
+    expect(tz.value).toBe('America/New_York');
+    const task = dataOf(await callTool(token, 'create_task', { title: 'Connector prep' }));
+    const row = await db.prepare('SELECT due_date FROM tasks WHERE id = ?').get(task.entityId);
+    expect(row.due_date).toBe(clockInTimeZone('America/New_York').date);
+  });
+
+  test('tool failures come back as errors, not crashes', async () => {
+    const missing = await callTool(token, 'update_dish', { dish_id: 999999, name: 'Nope' });
+    expect(missing.isError).toBe(true);
+    const hidden = await callTool(token, 'convert_units', { from_quantity: 1, from_unit: 'cup' });
+    expect(hidden.isError).toBe(true);
+    const unknown = await callTool(token, 'make_coffee', {});
+    expect(unknown.isError).toBe(true);
+  });
+
+  test('GET /mcp is not supported (stateless server)', async () => {
+    await request(app).get('/mcp').set('Authorization', `Bearer ${token}`).expect(405);
+  });
+});
