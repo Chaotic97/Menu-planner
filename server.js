@@ -210,6 +210,7 @@ async function start() {
   app.use('/api/notifications', require('./routes/notifications'));
   app.use('/api/settings', require('./routes/settings'));
   app.use('/api/calendar', require('./routes/calendar'));
+  app.use('/api/orders', require('./routes/orders'));
 
   // Claude connector: OAuth sign-in + MCP endpoint (both check their own auth)
   app.use(require('./routes/oauth'));

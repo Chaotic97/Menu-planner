@@ -7,7 +7,7 @@ CREATE EXTENSION IF NOT EXISTS citext;
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
 );
-INSERT INTO schema_version (version) VALUES (5);
+INSERT INTO schema_version (version) VALUES (6);
 
 -- ─── Core Tables ────────────────────────────────────────────────────────────
 
@@ -42,7 +42,17 @@ CREATE TABLE IF NOT EXISTS ingredients (
                     'dry goods','spices','oils','other'
                 )),
     g_per_ml    REAL DEFAULT NULL,
-    in_stock    INTEGER NOT NULL DEFAULT 0
+    in_stock    INTEGER NOT NULL DEFAULT 0,
+    -- When Claude last reviewed this ingredient's allergens (NULL = never)
+    allergens_checked_at TIMESTAMP DEFAULT NULL,
+    -- Buying: who supplies it and how it comes (e.g. 2.5 kg bag, 12 each case)
+    supplier    TEXT DEFAULT '',
+    pack_size   REAL DEFAULT NULL,
+    pack_unit   TEXT DEFAULT '',
+    -- Stock on hand as a quantity (in_stock is the simple "have it" tick)
+    on_hand_qty REAL DEFAULT NULL,
+    on_hand_unit TEXT DEFAULT '',
+    on_hand_at  TIMESTAMP DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS dish_ingredients (
@@ -80,7 +90,8 @@ CREATE TABLE IF NOT EXISTS ingredient_allergens (
                       'milk','molluscs','mustard','nuts','peanuts',
                       'sesame','soy','sulphites'
                   )),
-    source        TEXT DEFAULT 'auto' CHECK(source IN ('auto','manual')),
+    -- auto = keyword detection, manual = set by the chef, ai = suggested by Claude (to confirm)
+    source        TEXT DEFAULT 'auto' CHECK(source IN ('auto','manual','ai')),
     PRIMARY KEY (ingredient_id, allergen)
 );
 
@@ -216,6 +227,37 @@ CREATE TABLE IF NOT EXISTS tasks (
     created_at      TIMESTAMP DEFAULT NOW(),
     updated_at      TIMESTAMP DEFAULT NOW()
 );
+
+-- ─── Purchase orders (built by Claude, ticked off in the app) ───────────────
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    for_date    TEXT DEFAULT NULL,
+    notes       TEXT DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')),
+    created_at  TIMESTAMP DEFAULT NOW(),
+    updated_at  TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS purchase_order_items (
+    id            SERIAL PRIMARY KEY,
+    order_id      INTEGER NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+    ingredient_id INTEGER DEFAULT NULL REFERENCES ingredients(id) ON DELETE SET NULL,
+    name          TEXT NOT NULL,
+    quantity      REAL DEFAULT NULL,
+    unit          TEXT DEFAULT '',
+    packs         REAL DEFAULT NULL,
+    pack_label    TEXT DEFAULT '',
+    supplier      TEXT DEFAULT '',
+    category      TEXT DEFAULT 'other',
+    est_cost      REAL DEFAULT NULL,
+    note          TEXT DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'to_buy' CHECK(status IN ('to_buy','ordered','have')),
+    sort_order    INTEGER DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_purchase_order_items_order_id ON purchase_order_items(order_id);
 
 -- ─── Service Notes ──────────────────────────────────────────────────────────
 

@@ -17,7 +17,10 @@ const { saveIngredients, saveDishTags, saveDishDirections } = require('../dishSa
 // Must match the CHECK constraint on dishes.category in db/schema-pg.sql.
 const DISH_CATEGORIES = ['starter', 'main', 'dessert', 'side', 'soup', 'salad', 'bread', 'sauce', 'beverage', 'other'];
 const EU_ALLERGENS = ['celery', 'gluten', 'crustaceans', 'eggs', 'fish', 'lupin', 'milk', 'molluscs', 'mustard', 'nuts', 'peanuts', 'sesame', 'soy', 'sulphites'];
+/** How allergen sources read to Claude: keyword detection, Claude's suggestion, the chef. */
+const ALLERGEN_SOURCE_LABEL = { auto: 'keyword', ai: 'claude', manual: 'chef' };
 const MAX_RECIPE_ROWS = 200;
+const ALLERGENS_HELP = 'The EU 14 allergens this ingredient contains, from your own knowledge ([] if none). Required for ingredients new to PlateStack. Think about what composite or branded products usually contain (pesto: nuts, milk; Worcestershire sauce: fish; brioche: gluten, eggs, milk). Saved as "suggested by Claude" for the chef to confirm, alongside keyword detection.';
 const PRICE_UNITS = ['g', 'kg', 'oz', 'lb', 'ml', 'L', 'each'];
 // Must match the CHECK constraint on ingredients.category.
 const INGREDIENT_CATEGORIES = ['produce', 'dairy', 'meat', 'seafood', 'dry goods', 'spices', 'oils', 'other'];
@@ -66,6 +69,7 @@ const TOOL_REGISTRY = [
               quantity: { type: 'number', description: 'Amount, for one batch' },
               unit: { type: 'string', description: 'One of g, kg, ml, L, oz, lb, each, bunch, sprig, pinch, tbsp, tsp, cup' },
               prep_note: { type: 'string', description: 'e.g. "finely diced", "to finish"' },
+              allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS }, description: ALLERGENS_HELP },
             },
           },
         },
@@ -113,16 +117,21 @@ const TOOL_REGISTRY = [
   },
   {
     name: 'create_ingredient',
-    description: 'Create a new ingredient or update an existing one (upserts by name). Use when the user wants to add an ingredient to the system.',
+    description: 'Add a new ingredient to the ingredient library (to change an existing one use update_ingredient, update_ingredient_costs or set_ingredient_allergens). Give its allergens, and its price if known, as "price for quantity unit" (e.g. 4.20 for 1 kg).',
     input_schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Ingredient name' },
-        unit_cost: { type: 'number', description: 'Cost per base unit (e.g. price per kg)' },
-        base_unit: { type: 'string', description: 'Base unit for costing (e.g. kg, L, each)' },
-        category: { type: 'string', description: 'Category (e.g. produce, dairy, meat, dry goods)' },
+        name: { type: 'string', description: 'Ingredient name, singular and plain' },
+        category: { type: 'string', enum: INGREDIENT_CATEGORIES },
+        allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS }, description: ALLERGENS_HELP },
+        price: { type: 'number', description: 'Price paid for price_quantity of price_unit' },
+        price_quantity: { type: 'number', description: 'How much the price buys (default 1)' },
+        price_unit: { type: 'string', enum: PRICE_UNITS },
+        supplier: { type: 'string' },
+        pack_size: { type: 'number', description: 'Size of the pack it is bought in, e.g. 2.5' },
+        pack_unit: { type: 'string', description: 'Unit of the pack size, e.g. kg, L, each' },
       },
-      required: ['name'],
+      required: ['name', 'allergens'],
     },
   },
   {
@@ -780,6 +789,7 @@ const TOOL_REGISTRY = [
         quantity: { type: 'number', description: 'Quantity of the ingredient, for one batch' },
         unit: { type: 'string', description: 'One of g, kg, ml, L, oz, lb, each, bunch, sprig, pinch, tbsp, tsp, cup' },
         prep_note: { type: 'string', description: 'Prep instructions (e.g. "diced", "julienned", "to finish")' },
+        allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS }, description: ALLERGENS_HELP },
       },
     },
   },
@@ -850,7 +860,7 @@ Available tables and key columns:
 - ingredients: id, name, unit_cost, base_unit, category
 - dish_ingredients: dish_id, ingredient_id, quantity, unit, prep_note, sort_order (a dish may list the same ingredient more than once)
 - dish_section_headers: id, dish_id, label, sort_order
-- ingredient_allergens: ingredient_id, allergen, source ('auto'/'manual') — allergens are tracked per ingredient
+- ingredient_allergens: ingredient_id, allergen, source ('auto' keyword / 'ai' suggested by Claude / 'manual' chef) — allergens are tracked per ingredient
 - dish_allergens: dish_id, allergen, source ('manual') — dish-level manual overrides only
 - dish_directions: id, dish_id, type ('step'/'section'), text, sort_order
 - dish_substitutions: dish_id, allergen, original_ingredient, substitute_ingredient, notes
@@ -935,6 +945,7 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
               quantity: { type: 'number' },
               unit: { type: 'string' },
               prep_note: { type: 'string' },
+              allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS }, description: ALLERGENS_HELP },
             },
           },
         },
@@ -978,6 +989,7 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
               quantity: { type: 'number', description: 'How much the price buys (default 1)' },
               unit: { type: 'string', enum: PRICE_UNITS, description: 'Unit the quantity is in' },
               category: { type: 'string', enum: INGREDIENT_CATEGORIES, description: 'Category, used only when creating a missing ingredient' },
+              allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS }, description: 'Required when creating a missing ingredient. ' + ALLERGENS_HELP },
             },
             required: ['price', 'unit'],
           },
@@ -1024,6 +1036,44 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
         add: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS } },
         remove: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS } },
       },
+    },
+  },
+  {
+    name: 'list_ingredient_allergens',
+    description: "Ingredients with their allergens and where each came from: keyword (detected from the name), claude (suggested by Claude, not yet confirmed) or chef (set by the chef). Use it to audit allergens: page through with unchecked_only, decide each ingredient's EU 14 allergens from your own knowledge, and save them with update_ingredient_allergens.",
+    readOnly: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        unchecked_only: { type: 'boolean', description: 'Only ingredients Claude has not checked yet (default false)' },
+        search: { type: 'string', description: 'Only names containing this text' },
+        used_only: { type: 'boolean', description: 'Only ingredients used in at least one dish' },
+        offset: { type: 'number', description: 'Skip this many (for paging)' },
+        limit: { type: 'number', description: 'At most this many (default 100, max 150)' },
+      },
+    },
+  },
+  {
+    name: 'update_ingredient_allergens',
+    description: "Save the allergens you assign to many ingredients at once (for an allergen audit). For each ingredient give the complete list of EU 14 allergens it contains ([] if none): they are saved as \"suggested by Claude\" for the chef to confirm, replacing Claude's earlier suggestions. Keyword-detected and chef-set allergens are kept; the result lists any you disagree with so you can tell the chef. Every dish using these ingredients is updated. Can be undone with undo_change.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          maxItems: 150,
+          items: {
+            type: 'object',
+            properties: {
+              ingredient_id: { type: 'number' },
+              name: { type: 'string', description: 'Exact ingredient name (if no id)' },
+              allergens: { type: 'array', items: { type: 'string', enum: EU_ALLERGENS } },
+            },
+            required: ['allergens'],
+          },
+        },
+      },
+      required: ['items'],
     },
   },
   {
@@ -1195,6 +1245,213 @@ IMPORTANT: Always filter dishes/menus with "deleted_at IS NULL" unless specifica
       required: ['phases'],
     },
   },
+
+  // ─── Prep lists (written by Claude) ────────────────────────────
+  {
+    name: 'get_prep_context',
+    description: "Everything needed to write a menu's prep list: each dish with its batches, portions, ingredients scaled to the batches being made, and method; the prep tasks already planned for the menu; and the kitchen's day phases. Read this, write the prep list yourself (consolidate shared mise en place across dishes, order long cooks and chilling first, put each job in a day phase), show it to the chef, then save it with save_prep_list.",
+    readOnly: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        menu_id: { type: 'number' },
+        menu_name: { type: 'string' },
+        covers: { type: 'number', description: "Covers to prep for, if not the menu's expected covers (scales every dish)" },
+        date: { type: 'string', description: 'Day the prep is for, YYYY-MM-DD (default today)' },
+      },
+    },
+  },
+  {
+    name: 'save_prep_list',
+    description: "Save a prep list you have written as prep tasks (shown on the Prep list and Today pages). Replaces the menu's unfinished auto-generated and Claude-written prep tasks for that day; tasks the chef wrote or edited, and finished tasks, are kept. Give each task a day_phase (see get_prep_context) so it lands in the right part of the day. Can be undone with undo_change.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        menu_id: { type: 'number' },
+        menu_name: { type: 'string' },
+        date: { type: 'string', description: 'Day the tasks are due, YYYY-MM-DD (default today). A task can override it with its own due_date (e.g. a day-before job).' },
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_RECIPE_ROWS,
+          description: 'In the order they should be done',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short and actionable, e.g. "Brunoise 2 kg shallots"' },
+              description: { type: 'string', description: 'Detail: which dishes it serves, method notes, holding' },
+              dish_ids: { type: 'array', items: { type: 'number' }, description: 'Dishes this job is for (the first is linked)' },
+              day_phase: { type: 'string', description: 'Day phase id from get_prep_context' },
+              due_date: { type: 'string', description: 'YYYY-MM-DD if not the list date' },
+              due_time: { type: 'string', description: 'HH:MM if it must be done by a time' },
+              priority: { type: 'string', enum: ['high', 'medium', 'low'] },
+              quantity: { type: 'number' },
+              unit: { type: 'string' },
+            },
+            required: ['title'],
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+
+  // ─── Ordering (stock, suppliers, purchase orders) ──────────────
+  {
+    name: 'get_order_context',
+    description: "What one or more menus need, to build an order: every ingredient's total quantity across the menus (scaled to covers), with what is on hand from the last stock count, the in-stock tick, supplier, pack size and price. Read this, work out what to order (need minus on hand, rounded up to whole packs, grouped by supplier), show it to the chef, then save it with save_order.",
+    readOnly: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        menus: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            properties: {
+              menu_id: { type: 'number' },
+              menu_name: { type: 'string' },
+              covers: { type: 'number', description: "Covers, if not the menu's expected covers" },
+            },
+          },
+        },
+      },
+      required: ['menus'],
+    },
+  },
+  {
+    name: 'set_stock_levels',
+    description: 'Record a stock count: how much of each ingredient is on hand right now (e.g. from what the chef tells you or a photo of the walk-in). A quantity of 0 means none left. Ingredients are matched by exact name or ingredient_id. Can be undone with undo_change.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_RECIPE_ROWS,
+          items: {
+            type: 'object',
+            properties: {
+              ingredient_id: { type: 'number' },
+              name: { type: 'string' },
+              quantity: { type: 'number' },
+              unit: { type: 'string', description: 'g, kg, ml, L, each, or a pack word like "case"' },
+            },
+            required: ['quantity', 'unit'],
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'set_ingredient_supply',
+    description: 'Set where ingredients come from and how they are sold: supplier and pack size (e.g. 2.5 kg bag, 12 each case). Used to round orders up to whole packs and group them by supplier. Can be undone with undo_change.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_RECIPE_ROWS,
+          items: {
+            type: 'object',
+            properties: {
+              ingredient_id: { type: 'number' },
+              name: { type: 'string' },
+              supplier: { type: 'string', description: '"" to clear' },
+              pack_size: { type: 'number', description: 'Amount in one pack (0 to clear)' },
+              pack_unit: { type: 'string', description: 'Unit of pack_size: g, kg, ml, L or each' },
+            },
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'save_order',
+    description: "Save an order you have worked out, so the chef can tick it off and print it on the Orders page. Give it a name (e.g. \"Thursday veg - Smith's\") and the lines to buy. Pass order_id to replace the lines of an existing order. Returns a link to the order. Can be undone with undo_change.",
+    input_schema: {
+      type: 'object',
+      properties: {
+        order_id: { type: 'number', description: 'Replace this order instead of creating one' },
+        name: { type: 'string' },
+        for_date: { type: 'string', description: 'Delivery / shopping day, YYYY-MM-DD' },
+        notes: { type: 'string' },
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 300,
+          items: {
+            type: 'object',
+            properties: {
+              ingredient_id: { type: 'number', description: 'PlateStack ingredient, if there is one' },
+              name: { type: 'string', description: 'What to buy (defaults to the ingredient name)' },
+              quantity: { type: 'number' },
+              unit: { type: 'string' },
+              packs: { type: 'number', description: 'Number of packs to order' },
+              pack_label: { type: 'string', description: 'e.g. "2.5 kg bag"' },
+              supplier: { type: 'string' },
+              category: { type: 'string', enum: INGREDIENT_CATEGORIES },
+              est_cost: { type: 'number' },
+              note: { type: 'string' },
+            },
+          },
+        },
+      },
+      required: ['items'],
+    },
+  },
+  {
+    name: 'list_orders',
+    description: 'Saved orders, newest first, with how many lines are still to buy.',
+    readOnly: true,
+    input_schema: {
+      type: 'object',
+      properties: { include_done: { type: 'boolean', description: 'Include finished orders (default false)' } },
+    },
+  },
+  {
+    name: 'get_order',
+    description: 'One saved order with all its lines and their status (to_buy, ordered, have).',
+    readOnly: true,
+    input_schema: { type: 'object', properties: { order_id: { type: 'number' } }, required: ['order_id'] },
+  },
+  {
+    name: 'update_order',
+    description: 'Tick off order lines (status to_buy / ordered / have, or a new quantity or note), rename the order, or mark the whole order done.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        order_id: { type: 'number' },
+        name: { type: 'string' },
+        status: { type: 'string', enum: ['open', 'done'] },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              item_id: { type: 'number' },
+              status: { type: 'string', enum: ['to_buy', 'ordered', 'have'] },
+              quantity: { type: 'number' },
+              packs: { type: 'number' },
+              note: { type: 'string' },
+            },
+            required: ['item_id'],
+          },
+        },
+      },
+      required: ['order_id'],
+    },
+  },
+  {
+    name: 'delete_order',
+    description: 'Delete a saved order and its lines.',
+    input_schema: { type: 'object', properties: { order_id: { type: 'number' } }, required: ['order_id'] },
+  },
 ];
 
 // ─── Tool Handlers ───────────────────────────────────────────────
@@ -1260,6 +1517,9 @@ const handlers = {
     if (recipe.error) return { success: false, message: recipe.error };
 
     const db = await getDb();
+    const missingAllergens = await newIngredientsWithoutAllergens(db, recipe.ingredients);
+    if (missingAllergens.length) return allergensRequiredResult(missingAllergens);
+
     const { id, newIngredients } = await db.transaction(async (tx) => {
       // Note which ingredients are new, so the reply can say so.
       const newIngredients = await newIngredientNames(tx, recipe.ingredients);
@@ -1270,6 +1530,7 @@ const handlers = {
       const dishId = result.lastInsertRowid;
 
       await saveIngredients(tx, dishId, recipe.ingredients.map(r => (r.section ? { section_header: r.section } : r)));
+      await applyClaudeAllergens(tx, recipe.ingredients);
       await saveDishDirections(tx, dishId, recipe.directions);
       await saveDishTags(tx, dishId, recipe.tags);
       for (const allergen of recipe.allergens) {
@@ -1685,7 +1946,7 @@ const handlers = {
     }
 
     if (allergens.length) {
-      parts.push('Allergens: ' + allergens.map(a => `${a.allergen} (${a.source})${a.ingredient_name ? ' [from: ' + a.ingredient_name + ']' : ''}`).join(', '));
+      parts.push('Allergens: ' + allergens.map(a => `${a.allergen} (${ALLERGEN_SOURCE_LABEL[a.source] || a.source})${a.ingredient_name ? ' [from: ' + a.ingredient_name + ']' : ''}`).join(', '));
     }
 
     if (directions.length) {
@@ -2018,14 +2279,11 @@ const handlers = {
     if (input.ingredient_id) {
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').get(input.ingredient_id);
     } else if (input.ingredient_name) {
-      ingredient = await db.prepare("SELECT * FROM ingredients WHERE name ILIKE ? LIMIT 1").get(`%${input.ingredient_name}%`);
+      ingredient = await db.prepare('SELECT * FROM ingredients WHERE name = ?').get(input.ingredient_name.trim())
+        || await db.prepare('SELECT * FROM ingredients WHERE name ILIKE ? ORDER BY LENGTH(name) LIMIT 1').get(`%${input.ingredient_name.trim()}%`);
     }
 
-    if (!ingredient) {
-      const message = 'Ingredient not found.';
-      if (opts.preview) return { description: 'Lookup ingredient', message };
-      return { success: true, message };
-    }
+    if (!ingredient) return { success: false, message: 'Ingredient not found. Use search_ingredients to find it.' };
 
     // Find which dishes use this ingredient
     const dishUsage = await db.prepare(
@@ -2038,9 +2296,17 @@ const handlers = {
 
     const parts = [
       `Ingredient: "${ingredient.name}" (ID: ${ingredient.id})`,
-      `Unit cost: ${ingredient.unit_cost || 'not set'} per ${ingredient.base_unit || '?'}`,
+      `Cost: ${ingredient.unit_cost ? formatCost(ingredient.unit_cost, ingredient.base_unit) : 'not set'}`,
       `Category: ${ingredient.category || 'uncategorized'}`,
     ];
+    const ingAllergens = await db.prepare('SELECT allergen, source FROM ingredient_allergens WHERE ingredient_id = ? ORDER BY allergen').all(ingredient.id);
+    parts.push(`Allergens: ${ingAllergens.length ? ingAllergens.map(a => `${a.allergen} (${ALLERGEN_SOURCE_LABEL[a.source] || a.source})`).join(', ') : 'none'}${ingredient.allergens_checked_at ? '' : ' (not yet checked by Claude)'}`);
+    if (ingredient.supplier) parts.push(`Supplier: ${ingredient.supplier}`);
+    if (ingredient.pack_size) parts.push(`Pack: ${ingredient.pack_size} ${ingredient.pack_unit || ingredient.base_unit || ''}`.trim());
+    if (ingredient.on_hand_qty !== null && ingredient.on_hand_qty !== undefined) {
+      parts.push(`On hand: ${ingredient.on_hand_qty} ${ingredient.on_hand_unit || ''} (counted ${ingredient.on_hand_at ? new Date(ingredient.on_hand_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'at an unknown time'})`);
+    }
+    parts.push(`In stock flag: ${ingredient.in_stock ? 'yes' : 'no'}`);
 
     if (dishUsage.length) {
       parts.push(`\nUsed in ${dishUsage.length} dish(es):`);
@@ -2199,7 +2465,7 @@ const handlers = {
     const manualDish = allergens.filter(a => !a.ingredient_name && a.source === 'manual');
     const parts = [`Allergens for "${dishName}":`];
     if (fromIngredients.length) {
-      parts.push(`From ingredients: ${fromIngredients.map(a => `${a.allergen} (${a.ingredient_name})`).join(', ')}`);
+      parts.push(`From ingredients: ${fromIngredients.map(a => `${a.allergen} (${a.ingredient_name}${a.source === 'ai' ? ', suggested by Claude' : ''})`).join(', ')}`);
     }
     if (manualDish.length) {
       parts.push(`Manually added (dish-level): ${manualDish.map(a => a.allergen).join(', ')}`);
@@ -2260,36 +2526,53 @@ const handlers = {
   // ─── New Mutation Handlers ──────────────────────────────────────
 
   async create_ingredient(input, opts) {
-    if (opts.preview) {
-      return {
-        description: `Create ingredient: "${input.name}"`,
-        message: `I'll add "${input.name}" to the ingredient library.`,
-      };
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name) return { success: false, message: 'name is required.' };
+    const allergenErr = allergenListError(input.allergens);
+    if (allergenErr) return { success: false, message: allergenErr };
+    if (input.category !== undefined && !INGREDIENT_CATEGORIES.includes(input.category)) {
+      return { success: false, message: `category must be one of: ${INGREDIENT_CATEGORIES.join(', ')}.` };
+    }
+    let priced = null;
+    if (input.price !== undefined && input.price !== null) {
+      priced = priceToBaseCost(input.price, input.price_quantity, input.price_unit);
+      if (priced.error) return { success: false, message: priced.error };
+    }
+    if (input.pack_size !== undefined && input.pack_size !== null && (typeof input.pack_size !== 'number' || !(input.pack_size > 0))) {
+      return { success: false, message: 'pack_size must be a number above 0.' };
     }
 
     const db = await getDb();
-    // Upsert by name (case-insensitive via citext)
-    const existing = await db.prepare('SELECT id FROM ingredients WHERE name = ?').get(input.name);
+    const existing = await db.prepare('SELECT id, name FROM ingredients WHERE name = ?').get(name);
     if (existing) {
-      const updates = [];
-      const params = [];
-      if (input.unit_cost !== undefined) { updates.push('unit_cost = ?'); params.push(input.unit_cost); }
-      if (input.base_unit) { updates.push('base_unit = ?'); params.push(input.base_unit); }
-      if (input.category) { updates.push('category = ?'); params.push(input.category); }
-      if (updates.length) {
-        params.push(existing.id);
-        await db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?`).run(...params);
-      }
-      if (opts.broadcast) opts.broadcast('ingredient_updated', { id: existing.id });
-      return { success: true, message: `Ingredient "${input.name}" updated (already existed).`, entityType: 'ingredient', entityId: existing.id };
+      return {
+        success: false,
+        message: `"${existing.name}" already exists (ingredient_id ${existing.id}). Use update_ingredient, update_ingredient_costs or set_ingredient_allergens to change it.`,
+        ingredient_id: existing.id,
+      };
     }
+    if (opts.preview) return { description: `Create ingredient: "${name}"`, message: `I'll add "${name}".` };
 
-    const result = await db.prepare('INSERT INTO ingredients (name, unit_cost, base_unit, category) VALUES (?, ?, ?, ?)').run(
-      input.name, input.unit_cost || 0, input.base_unit || '', input.category || ''
-    );
-    if (opts.broadcast) opts.broadcast('ingredient_created', { id: result.lastInsertRowid });
-    return { success: true, message: `Ingredient "${input.name}" created.`, entityType: 'ingredient', entityId: result.lastInsertRowid };
+    const id = await db.transaction(async (tx) => {
+      const res = await tx.prepare(
+        'INSERT INTO ingredients (name, unit_cost, base_unit, category, supplier, pack_size, pack_unit) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run(name, priced ? priced.unit_cost : 0, priced ? priced.base_unit : 'g', input.category || 'other',
+        (input.supplier || '').trim(), input.pack_size || null, (input.pack_unit || '').trim());
+      await updateIngredientAllergensTx(tx, res.lastInsertRowid);
+      await setClaudeAllergens(tx, res.lastInsertRowid, input.allergens);
+      return res.lastInsertRowid;
+    });
+    if (opts.broadcast) opts.broadcast('ingredient_created', { id });
+    const allergens = (await db.prepare('SELECT allergen FROM ingredient_allergens WHERE ingredient_id = ? ORDER BY allergen').all(id)).map(r => r.allergen);
+    return {
+      success: true,
+      message: `Ingredient "${name}" created${priced ? ` at ${formatCost(priced.unit_cost, priced.base_unit)}` : ' (no cost yet)'}. Allergens: ${allergens.length ? allergens.join(', ') : 'none'}.`,
+      ingredient_id: id,
+      entityType: 'ingredient',
+      entityId: id,
+    };
   },
+
 
   async create_special(input, opts) {
     const db = await getDb();
@@ -3074,6 +3357,12 @@ const handlers = {
         }
       }
     }
+    if (input.allergens !== undefined && input.allergens !== null) {
+      const err = allergenListError(input.allergens);
+      if (err) return { success: false, message: err };
+    } else if (!ingredient) {
+      return allergensRequiredResult([name]);
+    }
 
     if (opts.preview) {
       const qty = input.quantity ? `${input.quantity} ${input.unit || ''}` : '';
@@ -3101,6 +3390,7 @@ const handlers = {
       await tx.prepare(
         'INSERT INTO dish_ingredients (dish_id, ingredient_id, quantity, unit, prep_note, sort_order) VALUES (?, ?, ?, ?, ?, ?)'
       ).run(dishId, ing.id, input.quantity || 0, (input.unit || '').trim() || 'each', (input.prep_note || '').trim(), mx + 1);
+      if (Array.isArray(input.allergens)) await setClaudeAllergens(tx, ing.id, input.allergens);
       const { updateDishAllergens } = require('../allergenDetector');
       await updateDishAllergens(dishId, tx);
       return ing;
@@ -3550,12 +3840,16 @@ const handlers = {
     const recipe = validateRecipe({ name: dishName, ingredients: input.ingredients });
     if (recipe.error) return { success: false, message: recipe.error };
 
+    const missingAllergens = await newIngredientsWithoutAllergens(db, recipe.ingredients);
+    if (missingAllergens.length) return allergensRequiredResult(missingAllergens);
+
     const previous = await snapshotDishIngredients(db, dishId);
     const newIngredients = await db.transaction(async (tx) => {
       const fresh = await newIngredientNames(tx, recipe.ingredients);
       await tx.prepare('DELETE FROM dish_ingredients WHERE dish_id = ?').run(dishId);
       await tx.prepare('DELETE FROM dish_section_headers WHERE dish_id = ?').run(dishId);
       await saveIngredients(tx, dishId, recipe.ingredients.map(r => (r.section ? { section_header: r.section } : r)));
+      await applyClaudeAllergens(tx, recipe.ingredients);
       const { updateDishAllergens } = require('../allergenDetector');
       await updateDishAllergens(dishId, tx);
       return fresh;
@@ -3650,6 +3944,12 @@ const handlers = {
     const db = await getDb();
     const { found, missing } = await resolveIngredientRefs(db, lines.map(l => ({ ingredient_id: l.ingredient_id, name: l.name })));
     const toCreate = input.create_missing ? missing.filter(m => m.ref.name) : [];
+    const noAllergens = toCreate.filter(m => !Array.isArray(lines[m.index].allergens)).map(m => m.ref.name.trim());
+    if (noAllergens.length) return allergensRequiredResult(noAllergens);
+    for (const m of toCreate) {
+      const err = allergenListError(lines[m.index].allergens);
+      if (err) return { success: false, message: `${m.ref.name}: ${err} Nothing was changed.` };
+    }
     const notDone = input.create_missing ? missing.filter(m => !m.ref.name) : missing;
 
     const previousRows = found.map(f => ({ id: f.row.id, unit_cost: f.row.unit_cost, base_unit: f.row.base_unit, in_stock: f.row.in_stock }));
@@ -3675,6 +3975,7 @@ const handlers = {
           .run(m.ref.name.trim(), line.unit_cost, line.base_unit, line.category || 'other');
         const row = await tx.prepare('SELECT id FROM ingredients WHERE name = ?').get(m.ref.name.trim());
         await updateIngredientAllergensTx(tx, row.id);
+        await setClaudeAllergens(tx, row.id, lines[m.index].allergens);
         created.push(`${m.ref.name.trim()}: ${formatCost(line.unit_cost, line.base_unit)}`);
       }
     });
@@ -3779,6 +4080,111 @@ const handlers = {
       message += ` Note: ${keywordsBehind.map(k => `"${k.keyword}" → ${k.allergen}`).join(', ')} matched this name, so detection will add ${keywordsBehind.length === 1 ? 'it' : 'them'} back when a dish using it is saved, unless that keyword is removed or the ingredient is renamed.`;
     }
     return { success: true, message, allergens: now.map(r => r.allergen), undoId };
+  },
+
+  async list_ingredient_allergens(input) {
+    const db = await getDb();
+    const limit = Math.min(Math.max(parseInt(input.limit, 10) || 100, 1), 150);
+    const offset = Math.max(parseInt(input.offset, 10) || 0, 0);
+    const where = [];
+    const params = [];
+    if (input.unchecked_only) where.push('i.allergens_checked_at IS NULL');
+    if (input.search) { where.push('i.name ILIKE ?'); params.push(`%${input.search}%`); }
+    if (input.used_only) where.push('EXISTS (SELECT 1 FROM dish_ingredients di WHERE di.ingredient_id = i.id)');
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+
+    const total = await db.prepare(`SELECT COUNT(*)::int AS n FROM ingredients i ${whereSql}`).get(...params);
+    const rows = await db.prepare(`
+      SELECT i.id, i.name, i.category, i.allergens_checked_at,
+        (SELECT COUNT(DISTINCT di.dish_id)::int FROM dish_ingredients di JOIN dishes d ON d.id = di.dish_id
+          WHERE di.ingredient_id = i.id AND d.deleted_at IS NULL) AS dish_count
+      FROM ingredients i ${whereSql}
+      ORDER BY i.name LIMIT ? OFFSET ?`).all(...params, limit, offset);
+    const ids = rows.map(r => r.id);
+    const allergens = ids.length
+      ? await db.prepare(`SELECT ingredient_id, allergen, source FROM ingredient_allergens WHERE ingredient_id IN (${ids.map(() => '?').join(',')}) ORDER BY allergen`).all(...ids)
+      : [];
+    const counts = await db.prepare(
+      'SELECT COUNT(*)::int AS total, COUNT(allergens_checked_at)::int AS checked FROM ingredients'
+    ).get();
+
+    const ingredients = rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      category: r.category,
+      used_in_dishes: r.dish_count,
+      checked_by_claude: !!r.allergens_checked_at,
+      allergens: allergens.filter(a => a.ingredient_id === r.id).map(a => ({ allergen: a.allergen, source: ALLERGEN_SOURCE_LABEL[a.source] || a.source })),
+    }));
+    const next = offset + rows.length < total.n ? offset + rows.length : null;
+    return {
+      success: true,
+      message: `${rows.length} of ${total.n} matching ingredient${total.n === 1 ? '' : 's'} (${counts.checked} of ${counts.total} checked by Claude overall).${next !== null ? ` Next page: offset ${next}.` : ''}`,
+      ingredients,
+      next_offset: next,
+    };
+  },
+
+  async update_ingredient_allergens(input, opts) {
+    const items = input.items;
+    if (!Array.isArray(items) || !items.length) return { success: false, message: 'items must be a non-empty list.' };
+    if (items.length > 150) return { success: false, message: 'At most 150 ingredients per call.' };
+    for (let i = 0; i < items.length; i++) {
+      const err = allergenListError(items[i] && items[i].allergens);
+      if (err) return { success: false, message: `Nothing was saved. Item ${i + 1}: ${err}` };
+    }
+
+    const db = await getDb();
+    const { found, missing } = await resolveIngredientRefs(db, items);
+    if (missing.length) {
+      return {
+        success: false,
+        message: `Nothing was saved. Not found: ${missing.map(m => m.ref.name || m.ref.ingredient_id).join(', ')}. Use exact names or ingredient ids.`,
+        not_found: missing.map(m => ({ name: m.ref.name, ingredient_id: m.ref.ingredient_id, similar: m.similar })),
+      };
+    }
+
+    // The same ingredient twice: merge its lists
+    const byId = new Map();
+    for (const f of found) {
+      const prev = byId.get(f.row.id);
+      byId.set(f.row.id, { row: f.row, allergens: [...(prev ? prev.allergens : []), ...f.ref.allergens] });
+    }
+    const ids = [...byId.keys()];
+    const ph = ids.map(() => '?').join(',');
+    const beforeRows = await db.prepare(`SELECT ingredient_id, allergen, source FROM ingredient_allergens WHERE ingredient_id IN (${ph})`).all(...ids);
+    const checked = await db.prepare(`SELECT id, allergens_checked_at FROM ingredients WHERE id IN (${ph})`).all(...ids);
+    const snapshot = ids.map(id => ({
+      id,
+      allergens: beforeRows.filter(r => r.ingredient_id === id).map(r => ({ allergen: r.allergen, source: r.source })),
+      checked_at: (checked.find(c => c.id === id) || {}).allergens_checked_at || null,
+    }));
+
+    const dishCount = await db.transaction(async (tx) => {
+      for (const { row, allergens } of byId.values()) await setClaudeAllergens(tx, row.id, allergens);
+      const dishes = await tx.prepare(`SELECT DISTINCT dish_id FROM dish_ingredients WHERE ingredient_id IN (${ph})`).all(...ids);
+      for (const d of dishes) await refreshDishAllergenRows(tx, d.dish_id);
+      return dishes.length;
+    });
+    const undoId = await saveSnapshot('ingredient_allergens_many', 0, 'update', { rows: snapshot });
+    if (opts.broadcast) for (const id of ids) opts.broadcast('ingredient_updated', { id });
+
+    // Allergens kept from keyword detection or the chef that Claude did not list
+    const disagreements = [];
+    for (const { row, allergens } of byId.values()) {
+      const kept = beforeRows.filter(r => r.ingredient_id === row.id && r.source !== 'ai' && !allergens.includes(r.allergen));
+      if (kept.length) {
+        disagreements.push({
+          ingredient: row.name,
+          kept: kept.map(k => ({ allergen: k.allergen, source: ALLERGEN_SOURCE_LABEL[k.source] })),
+        });
+      }
+    }
+    let message = `Saved allergens for ${ids.length} ingredient${ids.length === 1 ? '' : 's'}; updated ${dishCount} dish${dishCount === 1 ? '' : 'es'} that use them.`;
+    if (disagreements.length) {
+      message += ` ${disagreements.length} ingredient${disagreements.length === 1 ? ' keeps' : 's keep'} allergens you did not list (from a keyword or set by the chef): tell the chef, who can remove them with set_ingredient_allergens if they are wrong.`;
+    }
+    return { success: true, message, kept_allergens_you_did_not_list: disagreements, undoId };
   },
 
   async list_allergen_keywords(input) {
@@ -4067,6 +4473,517 @@ const handlers = {
         + (n ? ` ${n} open task${n === 1 ? ' is' : 's are'} in a phase that no longer exists and will show as unscheduled.` : ''),
     };
   },
+  // ─── Prep lists ────────────────────────────────────────────────
+
+  async get_prep_context(input) {
+    const db = await getDb();
+    const menu = await resolveMenu(db, input);
+    if (!menu) return { success: false, message: 'Menu not found. Use list_menus to find its id.' };
+    const date = input.date || today();
+    if (!DATE_RE.test(date)) return { success: false, message: 'date must be YYYY-MM-DD.' };
+    const scale = await coversFactor(db, menu.menuId, input.covers);
+    if (scale.error) return { success: false, message: scale.error };
+
+    const dishes = await db.prepare(`
+      SELECT d.id, d.name, d.category, d.batch_yield, md.servings, c.name AS course
+      FROM menu_dishes md
+      JOIN dishes d ON d.id = md.dish_id
+      LEFT JOIN menu_courses c ON c.id = md.course_id
+      WHERE md.menu_id = ? AND d.deleted_at IS NULL
+      ORDER BY c.sort_order NULLS LAST, md.sort_order, md.id`).all(menu.menuId);
+    if (!dishes.length) return { success: false, message: `"${menu.menuName}" has no dishes.` };
+
+    const out = [];
+    for (const d of dishes) {
+      const batches = round2((d.servings || 1) * scale.factor);
+      const yieldPer = d.batch_yield || 1;
+      const ings = await db.prepare(`
+        SELECT i.name, di.quantity, di.unit, di.prep_note, di.sort_order
+        FROM dish_ingredients di JOIN ingredients i ON i.id = di.ingredient_id
+        WHERE di.dish_id = ? ORDER BY di.sort_order, di.id`).all(d.id);
+      const headers = await db.prepare('SELECT label, sort_order FROM dish_section_headers WHERE dish_id = ?').all(d.id);
+      const rows = [
+        ...headers.map(h => ({ sort_order: h.sort_order, section: h.label })),
+        ...ings.map(r => ({
+          sort_order: r.sort_order,
+          ingredient: r.name,
+          quantity: r.quantity === null ? null : round2(r.quantity * batches),
+          unit: r.unit || '',
+          prep_note: r.prep_note || undefined,
+        })),
+      ].sort((a, b) => a.sort_order - b.sort_order).map(({ sort_order: _s, ...rest }) => rest);
+      const directions = await db.prepare('SELECT type, text FROM dish_directions WHERE dish_id = ? ORDER BY sort_order').all(d.id);
+      const legacy = directions.length ? null : (await db.prepare('SELECT chefs_notes FROM dishes WHERE id = ?').get(d.id)).chefs_notes;
+      out.push({
+        dish_id: d.id,
+        name: d.name,
+        course: d.course || undefined,
+        batches,
+        portions_per_batch: yieldPer,
+        portions: round2(batches * yieldPer),
+        ingredients_for_these_batches: rows,
+        method: directions.length
+          ? directions.map(s => (s.type === 'section' ? `## ${s.text}` : s.text))
+          : (legacy ? [legacy] : []),
+      });
+    }
+
+    const tasks = await db.prepare(`
+      SELECT id, title, day_phase, due_date, due_time, completed, source, source_dish_id
+      FROM tasks
+      WHERE menu_id = ? AND type = 'prep' AND (completed = 0 OR due_date = ?)
+      ORDER BY due_date NULLS LAST, sort_order, id`).all(menu.menuId, date);
+    const { getDayPhases } = require('../today');
+    const phases = await getDayPhases();
+
+    return {
+      success: true,
+      message: `Prep context for "${menu.menuName}" on ${date}: ${dishes.length} dishes${scale.covers ? ` for ${scale.covers} covers` : ''}. Existing prep tasks: ${tasks.length}.`,
+      menu: { id: menu.menuId, name: menu.menuName, date, covers: scale.covers, scale: scale.factor === 1 ? undefined : round2(scale.factor) },
+      day_phases: phases.map(p => ({ id: p.id, name: p.name, start: p.start, end: p.end })),
+      dishes: out,
+      existing_prep_tasks: tasks.map(t => ({
+        id: t.id,
+        title: t.title,
+        day_phase: t.day_phase || undefined,
+        due_date: t.due_date || undefined,
+        done: !!t.completed,
+        written_by: t.source === 'manual' ? 'chef (kept when you save)' : 'generated (replaced when you save)',
+      })),
+    };
+  },
+
+  async save_prep_list(input, opts) {
+    const db = await getDb();
+    let menu = null;
+    if (input.menu_id || input.menu_name) {
+      menu = await resolveMenu(db, input);
+      if (!menu) return { success: false, message: 'Menu not found. Use list_menus to find its id.' };
+    }
+    const date = input.date || today();
+    if (!DATE_RE.test(date)) return { success: false, message: 'date must be YYYY-MM-DD.' };
+    const tasks = input.tasks;
+    if (!Array.isArray(tasks) || !tasks.length) return { success: false, message: 'tasks must be a non-empty list.' };
+    if (tasks.length > MAX_RECIPE_ROWS) return { success: false, message: `At most ${MAX_RECIPE_ROWS} tasks.` };
+
+    const { getDayPhases } = require('../today');
+    const phaseIds = (await getDayPhases()).map(p => p.id);
+    const clean = [];
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i] || {};
+      const where = `Task ${i + 1}`;
+      const title = typeof t.title === 'string' ? t.title.trim() : '';
+      if (!title) return { success: false, message: `Nothing was saved. ${where} needs a title.` };
+      if (t.day_phase && !phaseIds.includes(t.day_phase)) {
+        return { success: false, message: `Nothing was saved. ${where}: day_phase "${t.day_phase}" does not exist. Use one of: ${phaseIds.join(', ')}.` };
+      }
+      if (t.due_date && !DATE_RE.test(t.due_date)) return { success: false, message: `Nothing was saved. ${where}: due_date must be YYYY-MM-DD.` };
+      if (t.due_time && !/^\d{2}:\d{2}$/.test(t.due_time)) return { success: false, message: `Nothing was saved. ${where}: due_time must be HH:MM.` };
+      if (t.priority && !['high', 'medium', 'low'].includes(t.priority)) return { success: false, message: `Nothing was saved. ${where}: priority must be high, medium or low.` };
+      if (t.quantity !== undefined && t.quantity !== null && (typeof t.quantity !== 'number' || !Number.isFinite(t.quantity) || t.quantity < 0)) {
+        return { success: false, message: `Nothing was saved. ${where}: quantity must be a number of 0 or more.` };
+      }
+      const dishIds = Array.isArray(t.dish_ids) ? t.dish_ids.filter(n => Number.isInteger(n)) : [];
+      if (dishIds.length) {
+        const found = await db.prepare(`SELECT id FROM dishes WHERE id IN (${dishIds.map(() => '?').join(',')}) AND deleted_at IS NULL`).all(...dishIds);
+        if (found.length !== new Set(dishIds).size) return { success: false, message: `Nothing was saved. ${where}: a dish in dish_ids was not found.` };
+      }
+      clean.push({
+        title,
+        description: typeof t.description === 'string' ? t.description.trim() : '',
+        dishId: dishIds[0] || null,
+        dayPhase: t.day_phase || null,
+        dueDate: t.due_date || date,
+        dueTime: t.due_time || null,
+        priority: t.priority || 'medium',
+        quantity: typeof t.quantity === 'number' ? t.quantity : null,
+        unit: typeof t.unit === 'string' ? t.unit.trim() : '',
+      });
+    }
+
+    const { replaced, ids } = await db.transaction(async (tx) => {
+      const old = await tx.prepare(`
+        SELECT * FROM tasks
+        WHERE type = 'prep' AND source = 'auto' AND completed = 0
+          AND menu_id IS NOT DISTINCT FROM ? AND (due_date = ? OR due_date IS NULL)`).all(menu ? menu.menuId : null, date);
+      if (old.length) {
+        await tx.prepare(`DELETE FROM tasks WHERE id IN (${old.map(() => '?').join(',')})`).run(...old.map(r => r.id));
+      }
+      const newIds = [];
+      for (let i = 0; i < clean.length; i++) {
+        const t = clean[i];
+        const res = await tx.prepare(`
+          INSERT INTO tasks (menu_id, source_dish_id, type, title, description, quantity, unit, priority, due_date, due_time, day_phase, source, sort_order)
+          VALUES (?, ?, 'prep', ?, ?, ?, ?, ?, ?, ?, ?, 'auto', ?)`)
+          .run(menu ? menu.menuId : null, t.dishId, t.title, t.description, t.quantity, t.unit, t.priority, t.dueDate, t.dueTime, t.dayPhase, i);
+        newIds.push(res.lastInsertRowid);
+      }
+      return { replaced: old, ids: newIds };
+    });
+    const undoId = await saveSnapshot('prep_list', menu ? menu.menuId : 0, 'update', { deleted: replaced, created: ids });
+    if (opts.broadcast) opts.broadcast('tasks_generated', { menu_id: menu ? menu.menuId : null });
+
+    const unphased = clean.filter(t => !t.dayPhase).length;
+    return {
+      success: true,
+      message: `Saved ${ids.length} prep task${ids.length === 1 ? '' : 's'}${menu ? ` for "${menu.menuName}"` : ''} on ${date}`
+        + (replaced.length ? `, replacing ${replaced.length} earlier generated task${replaced.length === 1 ? '' : 's'}` : '')
+        + '.' + (unphased ? ` ${unphased} have no day phase and will show as unscheduled on Today.` : '')
+        + ` See them at ${appLink('/app#/today')}.`,
+      task_ids: ids,
+      undoId,
+    };
+  },
+
+  // ─── Ordering ──────────────────────────────────────────────────
+
+  async get_order_context(input) {
+    const refs = input.menus;
+    if (!Array.isArray(refs) || !refs.length) return { success: false, message: 'menus must be a non-empty list.' };
+    if (refs.length > 20) return { success: false, message: 'At most 20 menus.' };
+    const db = await getDb();
+    const { generateShoppingList, scaleShoppingList } = require('../shoppingListGenerator');
+    const { convertUnits } = require('../costCalculator');
+
+    const menus = [];
+    const byIngredient = new Map();
+    let totalCost = 0;
+    for (const ref of refs) {
+      const menu = await resolveMenu(db, ref || {});
+      if (!menu) return { success: false, message: `Menu not found: ${(ref && (ref.menu_name || ref.menu_id)) || '?'}. Use list_menus.` };
+      const scale = await coversFactor(db, menu.menuId, ref.covers);
+      if (scale.error) return { success: false, message: `${menu.menuName}: ${scale.error}` };
+      let list = await generateShoppingList(menu.menuId);
+      if (!list) continue;
+      if (scale.factor !== 1) list = scaleShoppingList(list, scale.factor);
+      menus.push({ id: menu.menuId, name: menu.menuName, covers: scale.covers });
+      totalCost += list.total_estimated_cost || 0;
+
+      for (const group of list.groups) {
+        for (const it of group.items) {
+          const entry = byIngredient.get(it.ingredient_id) || {
+            ingredient_id: it.ingredient_id, name: it.ingredient, category: group.category, need: [], used_in: [],
+          };
+          const amounts = [{ quantity: it.total_quantity, unit: it.unit || '' }, ...(it.mixed_units || []).map(m => ({ quantity: m.quantity, unit: m.unit || '' }))];
+          for (const a of amounts) {
+            const same = entry.need.find(n => n.unit === a.unit) || entry.need.find(n => convertUnits(a.quantity, a.unit, n.unit) !== null);
+            if (same) same.quantity += same.unit === a.unit ? a.quantity : convertUnits(a.quantity, a.unit, same.unit);
+            else entry.need.push({ ...a });
+          }
+          entry.used_in.push(...it.used_in.map(u => (refs.length > 1 ? `${u} [${menu.menuName}]` : u)));
+          byIngredient.set(it.ingredient_id, entry);
+        }
+      }
+    }
+    if (!byIngredient.size) return { success: true, message: 'Those menus have no ingredients.', items: [] };
+
+    const ids = [...byIngredient.keys()];
+    const supply = await db.prepare(`
+      SELECT id, unit_cost, base_unit, in_stock, supplier, pack_size, pack_unit, on_hand_qty, on_hand_unit, on_hand_at
+      FROM ingredients WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    const bySupply = new Map(supply.map(s => [s.id, s]));
+    const items = [...byIngredient.values()]
+      .sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
+      .map(e => {
+        const s = bySupply.get(e.ingredient_id) || {};
+        return {
+          ingredient_id: e.ingredient_id,
+          name: e.name,
+          category: e.category,
+          need: e.need.map(n => ({ quantity: round2(n.quantity), unit: n.unit })),
+          on_hand: s.on_hand_qty === null || s.on_hand_qty === undefined ? undefined
+            : { quantity: s.on_hand_qty, unit: s.on_hand_unit || '', counted: s.on_hand_at ? new Date(s.on_hand_at).toISOString().slice(0, 10) : undefined },
+          ticked_in_stock: !!s.in_stock || undefined,
+          supplier: s.supplier || undefined,
+          pack: s.pack_size ? `${s.pack_size} ${s.pack_unit || s.base_unit || ''}`.trim() : undefined,
+          price: s.unit_cost ? formatCost(s.unit_cost, s.base_unit) : undefined,
+          used_in: e.used_in,
+        };
+      });
+    const noSupplier = items.filter(i => !i.supplier).length;
+    const counted = items.filter(i => i.on_hand).length;
+    return {
+      success: true,
+      message: `${items.length} ingredients across ${menus.map(m => `"${m.name}"${m.covers ? ` (${m.covers} covers)` : ''}`).join(', ')}; estimated cost of everything ${round2(totalCost).toFixed(2)}. `
+        + `${counted} have a stock count, ${items.length - counted} do not (ticked_in_stock means the chef ticked it as "have it"). `
+        + (noSupplier ? `${noSupplier} have no supplier set (set_ingredient_supply).` : ''),
+      menus,
+      items,
+    };
+  },
+
+  async set_stock_levels(input, opts) {
+    const items = input.items;
+    if (!Array.isArray(items) || !items.length) return { success: false, message: 'items must be a non-empty list.' };
+    if (items.length > MAX_RECIPE_ROWS) return { success: false, message: `At most ${MAX_RECIPE_ROWS} items.` };
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] || {};
+      if (typeof it.quantity !== 'number' || !Number.isFinite(it.quantity) || it.quantity < 0) {
+        return { success: false, message: `Nothing was saved. Item ${i + 1}: quantity must be a number of 0 or more.` };
+      }
+      if (typeof it.unit !== 'string' || !it.unit.trim()) return { success: false, message: `Nothing was saved. Item ${i + 1}: unit is required.` };
+    }
+    const db = await getDb();
+    const { found, missing } = await resolveIngredientRefs(db, items);
+    if (missing.length) return ingredientsNotFoundResult(missing);
+
+    const ids = found.map(f => f.row.id);
+    const before = await db.prepare(
+      `SELECT id, on_hand_qty, on_hand_unit, on_hand_at FROM ingredients WHERE id IN (${ids.map(() => '?').join(',')})`
+    ).all(...ids);
+    await db.transaction(async (tx) => {
+      for (const f of found) {
+        await tx.prepare('UPDATE ingredients SET on_hand_qty = ?, on_hand_unit = ?, on_hand_at = NOW() WHERE id = ?')
+          .run(f.ref.quantity, f.ref.unit.trim(), f.row.id);
+      }
+    });
+    const undoId = await saveSnapshot('ingredient_fields', 0, 'update', {
+      rows: before.map(({ id, ...fields }) => ({ id, fields })),
+    });
+    if (opts.broadcast) for (const id of new Set(ids)) opts.broadcast('ingredient_updated', { id });
+    return {
+      success: true,
+      message: `Recorded stock for ${found.length} ingredient${found.length === 1 ? '' : 's'}: ${found.map(f => `${f.row.name} ${f.ref.quantity} ${f.ref.unit.trim()}`).join(', ')}.`,
+      undoId,
+    };
+  },
+
+  async set_ingredient_supply(input, opts) {
+    const items = input.items;
+    if (!Array.isArray(items) || !items.length) return { success: false, message: 'items must be a non-empty list.' };
+    if (items.length > MAX_RECIPE_ROWS) return { success: false, message: `At most ${MAX_RECIPE_ROWS} items.` };
+    const updates = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] || {};
+      const set = {};
+      if (it.supplier !== undefined) {
+        if (typeof it.supplier !== 'string') return { success: false, message: `Nothing was saved. Item ${i + 1}: supplier must be text.` };
+        set.supplier = it.supplier.trim().slice(0, 120);
+      }
+      if (it.pack_size !== undefined) {
+        if (typeof it.pack_size !== 'number' || !Number.isFinite(it.pack_size) || it.pack_size < 0) {
+          return { success: false, message: `Nothing was saved. Item ${i + 1}: pack_size must be a number of 0 or more.` };
+        }
+        set.pack_size = it.pack_size || null;
+      }
+      if (it.pack_unit !== undefined) {
+        const unit = it.pack_unit === 'l' ? 'L' : it.pack_unit;
+        if (!PACK_UNITS.includes(unit)) return { success: false, message: `Nothing was saved. Item ${i + 1}: pack_unit must be one of ${PACK_UNITS.join(', ')}.` };
+        set.pack_unit = unit;
+      }
+      if (!Object.keys(set).length) return { success: false, message: `Nothing was saved. Item ${i + 1}: give supplier, pack_size or pack_unit.` };
+      updates.push(set);
+    }
+    const db = await getDb();
+    const { found, missing } = await resolveIngredientRefs(db, items);
+    if (missing.length) return ingredientsNotFoundResult(missing);
+
+    const ids = found.map(f => f.row.id);
+    const before = await db.prepare(
+      `SELECT id, supplier, pack_size, pack_unit FROM ingredients WHERE id IN (${ids.map(() => '?').join(',')})`
+    ).all(...ids);
+    await db.transaction(async (tx) => {
+      for (const f of found) {
+        const set = updates[f.index];
+        const cols = Object.keys(set);
+        await tx.prepare(`UPDATE ingredients SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`)
+          .run(...cols.map(c => set[c]), f.row.id);
+      }
+    });
+    const undoId = await saveSnapshot('ingredient_fields', 0, 'update', {
+      rows: before.map(({ id, ...fields }) => ({ id, fields })),
+    });
+    if (opts.broadcast) for (const id of new Set(ids)) opts.broadcast('ingredient_updated', { id });
+    return { success: true, message: `Updated supply details for ${found.length} ingredient${found.length === 1 ? '' : 's'}.`, undoId };
+  },
+
+  async save_order(input, opts) {
+    const items = input.items;
+    if (!Array.isArray(items) || !items.length) return { success: false, message: 'items must be a non-empty list.' };
+    if (items.length > 300) return { success: false, message: 'At most 300 lines.' };
+    if (input.for_date && !DATE_RE.test(input.for_date)) return { success: false, message: 'for_date must be YYYY-MM-DD.' };
+    const db = await getDb();
+
+    const lines = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] || {};
+      const where = `Line ${i + 1}`;
+      let ing = null;
+      if (it.ingredient_id) {
+        ing = await db.prepare('SELECT id, name, category FROM ingredients WHERE id = ?').get(it.ingredient_id);
+        if (!ing) return { success: false, message: `Nothing was saved. ${where}: ingredient ${it.ingredient_id} not found.` };
+      }
+      const name = (typeof it.name === 'string' && it.name.trim()) || (ing && ing.name) || '';
+      if (!name) return { success: false, message: `Nothing was saved. ${where} needs a name or ingredient_id.` };
+      for (const key of ['quantity', 'packs', 'est_cost']) {
+        if (it[key] !== undefined && it[key] !== null && (typeof it[key] !== 'number' || !Number.isFinite(it[key]) || it[key] < 0)) {
+          return { success: false, message: `Nothing was saved. ${where}: ${key} must be a number of 0 or more.` };
+        }
+      }
+      const category = it.category || (ing && ing.category) || 'other';
+      if (!INGREDIENT_CATEGORIES.includes(category)) return { success: false, message: `Nothing was saved. ${where}: category must be one of ${INGREDIENT_CATEGORIES.join(', ')}.` };
+      const text = (v) => (typeof v === 'string' ? v.trim() : '');
+      lines.push({
+        ingredient_id: ing ? ing.id : null,
+        name,
+        quantity: typeof it.quantity === 'number' ? it.quantity : null,
+        unit: text(it.unit),
+        packs: typeof it.packs === 'number' ? it.packs : null,
+        pack_label: text(it.pack_label),
+        supplier: text(it.supplier),
+        category,
+        est_cost: typeof it.est_cost === 'number' ? it.est_cost : null,
+        note: text(it.note),
+      });
+    }
+
+    let existing = null;
+    if (input.order_id) {
+      existing = await snapshotOrder(db, input.order_id);
+      if (!existing) return { success: false, message: 'Order not found. Use list_orders.' };
+    }
+    const name = (typeof input.name === 'string' && input.name.trim())
+      || (existing && existing.order.name)
+      || `Order ${input.for_date || today()}`;
+    const forDate = input.for_date !== undefined ? input.for_date : (existing ? existing.order.for_date : null);
+    const notes = typeof input.notes === 'string' ? input.notes.trim() : (existing ? existing.order.notes : '');
+
+    const orderId = await db.transaction(async (tx) => {
+      let id = input.order_id;
+      if (existing) {
+        await tx.prepare('UPDATE purchase_orders SET name = ?, for_date = ?, notes = ?, updated_at = NOW() WHERE id = ?').run(name, forDate, notes, id);
+        await tx.prepare('DELETE FROM purchase_order_items WHERE order_id = ?').run(id);
+      } else {
+        id = (await tx.prepare('INSERT INTO purchase_orders (name, for_date, notes) VALUES (?, ?, ?)').run(name, forDate, notes)).lastInsertRowid;
+      }
+      await insertOrderItems(tx, id, lines);
+      return id;
+    });
+    const undoId = existing
+      ? await saveSnapshot('purchase_order', orderId, 'update', existing)
+      : await saveSnapshot('purchase_order', orderId, 'create', null);
+    if (opts.broadcast) opts.broadcast(existing ? 'order_updated' : 'order_created', { id: orderId });
+
+    const cost = lines.reduce((s, l) => s + (l.est_cost || 0), 0);
+    const suppliers = [...new Set(lines.map(l => l.supplier).filter(Boolean))];
+    return {
+      success: true,
+      message: `${existing ? 'Updated' : 'Saved'} order "${name}" with ${lines.length} line${lines.length === 1 ? '' : 's'}`
+        + (suppliers.length ? ` from ${suppliers.join(', ')}` : '')
+        + (cost ? `, estimated ${round2(cost).toFixed(2)}` : '')
+        + `. Open it at ${appLink(`/app#/orders/${orderId}`)}.`,
+      order_id: orderId,
+      url: appLink(`/app#/orders/${orderId}`),
+      undoId,
+    };
+  },
+
+  async list_orders(input) {
+    const db = await getDb();
+    const rows = await db.prepare(`
+      SELECT o.id, o.name, o.for_date, o.status, o.created_at,
+        COUNT(i.id)::int AS lines,
+        COUNT(i.id) FILTER (WHERE i.status = 'to_buy')::int AS to_buy,
+        SUM(i.est_cost) AS est_cost
+      FROM purchase_orders o LEFT JOIN purchase_order_items i ON i.order_id = o.id
+      ${input.include_done ? '' : "WHERE o.status = 'open'"}
+      GROUP BY o.id ORDER BY o.created_at DESC LIMIT 50`).all();
+    if (!rows.length) return { success: true, message: input.include_done ? 'No saved orders.' : 'No open orders.', orders: [] };
+    return {
+      success: true,
+      message: `${rows.length} order${rows.length === 1 ? '' : 's'}.`,
+      orders: rows.map(r => ({
+        id: r.id,
+        name: r.name,
+        for_date: r.for_date || undefined,
+        status: r.status,
+        lines: r.lines,
+        still_to_buy: r.to_buy,
+        est_cost: r.est_cost === null ? undefined : round2(Number(r.est_cost)),
+        url: appLink(`/app#/orders/${r.id}`),
+      })),
+    };
+  },
+
+  async get_order(input) {
+    const db = await getDb();
+    const snap = await snapshotOrder(db, input.order_id);
+    if (!snap) return { success: false, message: 'Order not found. Use list_orders.' };
+    const { order, items } = snap;
+    const left = items.filter(i => i.status === 'to_buy').length;
+    return {
+      success: true,
+      message: `"${order.name}"${order.for_date ? ` for ${order.for_date}` : ''}: ${items.length} lines, ${left} still to buy. Status: ${order.status}.`,
+      order: { id: order.id, name: order.name, for_date: order.for_date || undefined, status: order.status, notes: order.notes || undefined, url: appLink(`/app#/orders/${order.id}`) },
+      items: items.map(i => ({
+        item_id: i.id,
+        name: i.name,
+        ingredient_id: i.ingredient_id || undefined,
+        quantity: i.quantity === null ? undefined : i.quantity,
+        unit: i.unit || undefined,
+        packs: i.packs === null ? undefined : i.packs,
+        pack_label: i.pack_label || undefined,
+        supplier: i.supplier || undefined,
+        category: i.category,
+        est_cost: i.est_cost === null ? undefined : i.est_cost,
+        note: i.note || undefined,
+        status: i.status,
+      })),
+    };
+  },
+
+  async update_order(input, opts) {
+    const db = await getDb();
+    const order = await db.prepare('SELECT id, name FROM purchase_orders WHERE id = ?').get(input.order_id);
+    if (!order) return { success: false, message: 'Order not found. Use list_orders.' };
+    const items = Array.isArray(input.items) ? input.items : [];
+    if (input.status !== undefined && !['open', 'done'].includes(input.status)) return { success: false, message: 'status must be open or done.' };
+    if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) return { success: false, message: 'name cannot be empty.' };
+    if (!items.length && input.status === undefined && input.name === undefined) return { success: false, message: 'Nothing to change.' };
+
+    const own = new Set((await db.prepare('SELECT id FROM purchase_order_items WHERE order_id = ?').all(order.id)).map(r => r.id));
+    for (const it of items) {
+      if (!own.has(it.item_id)) return { success: false, message: `Line ${it.item_id} is not on this order. get_order shows line ids.` };
+      if (it.status !== undefined && !ORDER_ITEM_STATUSES.includes(it.status)) return { success: false, message: `status must be one of ${ORDER_ITEM_STATUSES.join(', ')}.` };
+      for (const key of ['quantity', 'packs']) {
+        if (it[key] !== undefined && (typeof it[key] !== 'number' || !Number.isFinite(it[key]) || it[key] < 0)) {
+          return { success: false, message: `${key} must be a number of 0 or more.` };
+        }
+      }
+    }
+    const before = await snapshotOrder(db, order.id);
+    await db.transaction(async (tx) => {
+      for (const it of items) {
+        const set = {};
+        for (const key of ['status', 'quantity', 'packs']) if (it[key] !== undefined) set[key] = it[key];
+        if (typeof it.note === 'string') set.note = it.note.trim();
+        const cols = Object.keys(set);
+        if (cols.length) {
+          await tx.prepare(`UPDATE purchase_order_items SET ${cols.map(c => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map(c => set[c]), it.item_id);
+        }
+      }
+      if (input.status !== undefined || input.name !== undefined) {
+        await tx.prepare('UPDATE purchase_orders SET name = COALESCE(?, name), status = COALESCE(?, status), updated_at = NOW() WHERE id = ?')
+          .run(input.name !== undefined ? input.name.trim() : null, input.status || null, order.id);
+      } else {
+        await tx.prepare('UPDATE purchase_orders SET updated_at = NOW() WHERE id = ?').run(order.id);
+      }
+    });
+    const undoId = await saveSnapshot('purchase_order', order.id, 'update', before);
+    if (opts.broadcast) opts.broadcast('order_updated', { id: order.id });
+    const left = (await db.prepare("SELECT COUNT(*)::int AS n FROM purchase_order_items WHERE order_id = ? AND status = 'to_buy'").get(order.id)).n;
+    return { success: true, message: `Updated "${input.name ? input.name.trim() : order.name}". ${left} line${left === 1 ? '' : 's'} still to buy.`, undoId };
+  },
+
+  async delete_order(input, opts) {
+    const db = await getDb();
+    const snap = await snapshotOrder(db, input.order_id);
+    if (!snap) return { success: false, message: 'Order not found. Use list_orders.' };
+    await db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(snap.order.id);
+    const undoId = await saveSnapshot('purchase_order', snap.order.id, 'delete', snap);
+    if (opts.broadcast) opts.broadcast('order_deleted', { id: snap.order.id });
+    return { success: true, message: `Deleted order "${snap.order.name}".`, undoId };
+  },
 };
 
 // ─── Helper Functions ─────────────────────────────────────────────
@@ -4115,12 +5032,18 @@ function validateRecipe(input) {
       if (row.quantity !== undefined && row.quantity !== null && (!isNum(row.quantity) || row.quantity < 0)) {
         throw new Error(`ingredients[${i}] (${ingName}): quantity must be a number of 0 or more.`);
       }
-      ingredients.push({
+      const item = {
         name: ingName,
         quantity: row.quantity || 0,
         unit: str(row.unit) || 'each',
         prep_note: str(row.prep_note),
-      });
+      };
+      if (row.allergens !== undefined && row.allergens !== null) {
+        const err = allergenListError(row.allergens);
+        if (err) throw new Error(`ingredients[${i}] (${ingName}): ${err}`);
+        item.allergens = [...new Set(row.allergens)];
+      }
+      ingredients.push(item);
     });
 
     const directions = [];
@@ -4320,6 +5243,67 @@ async function recheckIngredientsNamed(tx, keyword) {
   return changed;
 }
 
+/** Error text for a bad allergen list, or null. */
+function allergenListError(list) {
+  if (!Array.isArray(list)) return 'allergens must be a list (use [] for none).';
+  const bad = list.filter(a => !EU_ALLERGENS.includes(a));
+  return bad.length ? `Unknown allergen${bad.length > 1 ? 's' : ''}: ${bad.join(', ')}. Use: ${EU_ALLERGENS.join(', ')}.` : null;
+}
+
+/** Names of ingredients new to PlateStack whose rows give no allergens. */
+async function newIngredientsWithoutAllergens(db, rows) {
+  const given = new Set(rows.filter(r => r.name && Array.isArray(r.allergens)).map(r => r.name.toLowerCase()));
+  const fresh = await newIngredientNames(db, rows);
+  return fresh.filter(n => !given.has(n.toLowerCase()));
+}
+
+function allergensRequiredResult(names) {
+  return {
+    success: false,
+    message: `Nothing was saved. Give allergens for ingredients new to PlateStack (the EU 14 each contains, [] if none): ${names.join(', ')}.`,
+    need_allergens_for: names,
+  };
+}
+
+/**
+ * Set the allergens Claude assigns to an ingredient (source 'ai'). Replaces
+ * Claude's previous suggestions; leaves keyword-detected ('auto') and
+ * chef-set ('manual') rows alone. Marks the ingredient as checked.
+ */
+async function setClaudeAllergens(tx, ingredientId, allergens) {
+  const list = [...new Set(allergens)];
+  // Keyword detection first, so an allergen both find stays 'auto' and only
+  // what Claude alone adds is left for the chef to confirm.
+  await updateIngredientAllergensTx(tx, ingredientId);
+  if (list.length) {
+    await tx.prepare(
+      `DELETE FROM ingredient_allergens WHERE ingredient_id = ? AND source = 'ai' AND allergen NOT IN (${list.map(() => '?').join(',')})`
+    ).run(ingredientId, ...list);
+  } else {
+    await tx.prepare("DELETE FROM ingredient_allergens WHERE ingredient_id = ? AND source = 'ai'").run(ingredientId);
+  }
+  for (const a of list) {
+    await tx.prepare("INSERT INTO ingredient_allergens (ingredient_id, allergen, source) VALUES (?, ?, 'ai') ON CONFLICT DO NOTHING")
+      .run(ingredientId, a);
+  }
+  await tx.prepare('UPDATE ingredients SET allergens_checked_at = NOW() WHERE id = ?').run(ingredientId);
+}
+
+/** Apply the allergens given on recipe rows to their ingredients (call after saveIngredients). */
+async function applyClaudeAllergens(tx, rows) {
+  const byName = new Map();
+  for (const r of rows) {
+    if (r.name && Array.isArray(r.allergens)) {
+      const key = r.name.toLowerCase();
+      byName.set(key, { name: r.name, allergens: [...(byName.get(key)?.allergens || []), ...r.allergens] });
+    }
+  }
+  for (const { name, allergens } of byName.values()) {
+    const ing = await tx.prepare('SELECT id FROM ingredients WHERE name = ?').get(name);
+    if (ing) await setClaudeAllergens(tx, ing.id, allergens);
+  }
+}
+
 async function isDayPhase(id) {
   const { getDayPhases } = require('../today');
   return (await getDayPhases()).some(p => p.id === id);
@@ -4415,6 +5399,56 @@ async function executeToolHandler(toolName, input, opts) {
 /** Every tool definition that has a handler (used by the Claude connector, services/mcp). */
 function getImplementedTools() {
   return TOOL_REGISTRY.filter(tool => typeof handlers[tool.name] === 'function');
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const PACK_UNITS = ['g', 'kg', 'ml', 'L', 'each'];
+const ORDER_ITEM_STATUSES = ['to_buy', 'ordered', 'have'];
+
+/** A link into the app, for Claude to hand to the chef. */
+function appLink(path) {
+  const base = (process.env.APP_URL || `http://localhost:${process.env.PORT || 3000}`).replace(/\/+$/, '');
+  return `${base}${path}`;
+}
+
+/**
+ * How much to scale a menu to `covers`: { factor, covers } or { error }.
+ * Without covers, the menu as entered (factor 1, its expected covers).
+ */
+async function coversFactor(db, menuId, covers) {
+  const menu = await db.prepare('SELECT expected_covers FROM menus WHERE id = ?').get(menuId);
+  const expected = menu && menu.expected_covers > 0 ? menu.expected_covers : null;
+  if (covers === undefined || covers === null) return { factor: 1, covers: expected || undefined };
+  if (typeof covers !== 'number' || !Number.isFinite(covers) || covers <= 0) return { error: 'covers must be a number above 0.' };
+  if (!expected) return { error: 'The menu has no expected covers, so it cannot be scaled to a number of covers. Set them with update_menu, or plan by batches.' };
+  return { factor: covers / expected, covers };
+}
+
+function ingredientsNotFoundResult(missing) {
+  return {
+    success: false,
+    message: `Nothing was saved. Not found: ${missing.map(m => m.ref.name || m.ref.ingredient_id).join(', ')}. Use exact names or ingredient ids.`,
+    not_found: missing.map(m => ({ name: m.ref.name, ingredient_id: m.ref.ingredient_id, similar: m.similar })),
+  };
+}
+
+/** An order and its lines ({ order, items }), or null. Also the undo snapshot shape. */
+async function snapshotOrder(db, orderId) {
+  if (!orderId) return null;
+  const order = await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(orderId);
+  if (!order) return null;
+  const items = await db.prepare('SELECT * FROM purchase_order_items WHERE order_id = ? ORDER BY sort_order, id').all(orderId);
+  return { order, items };
+}
+
+async function insertOrderItems(tx, orderId, lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    await tx.prepare(`
+      INSERT INTO purchase_order_items (order_id, ingredient_id, name, quantity, unit, packs, pack_label, supplier, category, est_cost, note, status, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(orderId, l.ingredient_id, l.name, l.quantity, l.unit, l.packs, l.pack_label, l.supplier, l.category, l.est_cost, l.note, l.status || 'to_buy', i);
+  }
 }
 
 module.exports = {

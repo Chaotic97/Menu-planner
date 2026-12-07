@@ -12,7 +12,7 @@ router.get('/backup', asyncHandler(async (req, res) => {
     'dish_allergens', 'ingredient_allergens', 'menus', 'menu_courses', 'menu_dishes',
     'weekly_specials', 'tags', 'dish_tags', 'dish_substitutions', 'dish_section_headers',
     'dish_components', 'dish_directions', 'dish_service_directions', 'tasks',
-    'service_notes', 'settings'];
+    'service_notes', 'purchase_orders', 'purchase_order_items', 'settings'];
 
   const backup = {};
   for (const table of tables) {

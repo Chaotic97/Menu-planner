@@ -5,6 +5,9 @@ import { openModal, closeModal } from '../components/modal.js';
 import { ALLERGEN_LIST, capitalize } from '../data/allergens.js';
 import { INGREDIENT_CATEGORIES } from '../data/units.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { renderAllergenBadges } from '../components/allergenBadges.js';
+
+const PACK_UNITS = ['', 'g', 'kg', 'ml', 'L', 'each'];
 
 // Costs are stored per base unit (per g, per ml). Nobody buys beef by the
 // gram, so they are shown and typed per kg / per L and converted on save.
@@ -72,6 +75,8 @@ export async function renderIngredientList(container) {
   }
 
   const needsCost = (ing) => !ing.unit_cost;
+  // Allergens Claude suggested that the chef has not confirmed yet
+  const needsAllergenCheck = (ing) => (ing.allergens || []).some(a => a.source === 'ai');
 
   function summaryText() {
     const total = ingredients.length;
@@ -80,9 +85,12 @@ export async function renderIngredientList(container) {
   }
 
   function render() {
-    const visible = filter === 'uncosted' ? ingredients.filter(needsCost) : ingredients;
+    const visible = filter === 'uncosted' ? ingredients.filter(needsCost)
+      : filter === 'allergens' ? ingredients.filter(needsAllergenCheck)
+        : ingredients;
     const sortedList = sorted(visible);
     const missing = ingredients.filter(needsCost).length;
+    const toCheck = ingredients.filter(needsAllergenCheck).length;
 
     container.innerHTML = `
       <div class="page-header">
@@ -96,6 +104,7 @@ export async function renderIngredientList(container) {
         <div class="il-filter" role="group" aria-label="Show">
           <button type="button" class="il-filter-btn${filter === 'all' ? ' active' : ''}" data-filter="all" aria-pressed="${filter === 'all'}">All</button>
           <button type="button" class="il-filter-btn${filter === 'uncosted' ? ' active' : ''}" data-filter="uncosted" aria-pressed="${filter === 'uncosted'}">Needs cost<span class="il-filter-count" id="il-missing-count">${missing || ''}</span></button>
+          ${toCheck || filter === 'allergens' ? `<button type="button" class="il-filter-btn${filter === 'allergens' ? ' active' : ''}" data-filter="allergens" aria-pressed="${filter === 'allergens'}">Check allergens<span class="il-filter-count">${toCheck || ''}</span></button>` : ''}
         </div>
         <div class="il-summary" id="il-summary">${summaryText()}</div>
       </div>
@@ -104,10 +113,12 @@ export async function renderIngredientList(container) {
         icon: 'ingredients',
         title: filter === 'uncosted' && ingredients.length
           ? 'Every ingredient has a cost'
-          : searchQuery ? 'No ingredients match your search' : 'No ingredients yet',
+          : filter === 'allergens' && ingredients.length ? 'No allergens left to check'
+            : searchQuery ? 'No ingredients match your search' : 'No ingredients yet',
         message: filter === 'uncosted' && ingredients.length
           ? 'Food cost on your dishes is complete.'
-          : searchQuery ? 'Try a different search term.' : 'Add ingredients when creating dishes.',
+          : filter === 'allergens' && ingredients.length ? 'Every allergen Claude suggested has been confirmed or removed.'
+            : searchQuery ? 'Try a different search term.' : 'Add ingredients when creating dishes.',
       }) : `
         <div class="il-table-wrap">
           <table class="il-table">
@@ -123,7 +134,7 @@ export async function renderIngredientList(container) {
             <tbody>
               ${sortedList.map(ing => `
                 <tr class="il-row" data-id="${ing.id}">
-                  <td class="il-td il-td-name">${escapeHtml(ing.name)}</td>
+                  <td class="il-td il-td-name">${escapeHtml(ing.name)}${renderAllergenBadges(ing.allergens, true)}</td>
                   <td class="il-td il-td-cost">
                     <span class="il-cost-field">
                       <span class="il-cost-cur">$</span>
@@ -255,6 +266,10 @@ export async function renderIngredientList(container) {
     const allergens = ing.allergens || [];
     const autoAllergens = allergens.filter(a => a.source === 'auto');
     const manualAllergens = allergens.filter(a => a.source === 'manual');
+    const aiAllergens = allergens.filter(a => a.source === 'ai');
+    const onHand = ing.on_hand_qty !== null && ing.on_hand_qty !== undefined
+      ? `${ing.on_hand_qty} ${ing.on_hand_unit || ''}`.trim() + (ing.on_hand_at ? `, counted ${new Date(ing.on_hand_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : '')
+      : '';
 
     const html = `
       <form id="il-edit-form" class="il-edit-form">
@@ -278,8 +293,36 @@ export async function renderIngredientList(container) {
             ${INGREDIENT_CATEGORIES.map(c => `<option value="${c.value}"${(ing.category || 'other') === c.value ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
           </select>
         </div>
+        <div class="il-edit-row">
+          <div class="st-form-group" style="flex:2">
+            <label class="st-label" for="il-edit-supplier">Supplier</label>
+            <input type="text" id="il-edit-supplier" class="input" maxlength="120" value="${escapeHtml(ing.supplier || '')}" placeholder="e.g. Brakes">
+          </div>
+          <div class="st-form-group" style="flex:1">
+            <label class="st-label" for="il-edit-pack">Pack size</label>
+            <input type="text" id="il-edit-pack" class="input" inputmode="decimal" autocomplete="off" value="${ing.pack_size ? escapeHtml(String(ing.pack_size)) : ''}" placeholder="&ndash;">
+          </div>
+          <div class="st-form-group" style="flex:1">
+            <label class="st-label" for="il-edit-pack-unit">Pack unit</label>
+            <select id="il-edit-pack-unit" class="input">
+              ${PACK_UNITS.map(u => `<option value="${u}"${(ing.pack_unit || '') === u ? ' selected' : ''}>${u || '&ndash;'}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${onHand ? `<p class="il-on-hand">On hand: ${escapeHtml(onHand)}</p>` : ''}
         <div class="st-form-group">
           <label class="st-label">Allergens</label>
+          ${aiAllergens.length ? `
+            <div class="il-ai-allergens" id="il-ai-allergens">
+              <div class="il-allergen-auto-label">Suggested by Claude &mdash; check and confirm:</div>
+              ${aiAllergens.map(a => `
+                <div class="il-ai-row" data-allergen="${escapeHtml(a.allergen)}">
+                  <span class="il-ai-name">${escapeHtml(capitalize(a.allergen))}</span>
+                  <button type="button" class="btn btn-secondary btn-sm il-ai-confirm" data-allergen="${escapeHtml(a.allergen)}">Confirm</button>
+                  <button type="button" class="btn btn-ghost btn-sm il-ai-reject" data-allergen="${escapeHtml(a.allergen)}">Not in it</button>
+                </div>`).join('')}
+            </div>
+          ` : ''}
           ${autoAllergens.length ? `
             <div class="il-allergen-auto-label">Auto-detected:</div>
             <div class="allergen-badges" style="margin-bottom:8px">
@@ -288,7 +331,7 @@ export async function renderIngredientList(container) {
           ` : ''}
           <div class="il-allergen-manual-label">Manual overrides:</div>
           <div class="allergen-toggle-grid" id="il-allergen-toggles">
-            ${ALLERGEN_LIST.filter(a => !autoAllergens.some(aa => aa.allergen === a)).map(a => {
+            ${ALLERGEN_LIST.filter(a => !autoAllergens.some(aa => aa.allergen === a) && !aiAllergens.some(aa => aa.allergen === a)).map(a => {
               const isManual = manualAllergens.some(ma => ma.allergen === a);
               return `<button type="button" class="allergen-toggle${isManual ? ' active' : ''}" data-allergen="${a}">${capitalize(a)}</button>`;
             }).join('')}
@@ -313,6 +356,28 @@ export async function renderIngredientList(container) {
     unitField.addEventListener('input', () => {
       overlay.querySelector('#il-edit-cost-unit').textContent = priceUnit(unitField.value).unit;
     });
+
+    // Claude's suggestions: confirming makes the allergen the chef's own (manual)
+    const aiBox = overlay.querySelector('#il-ai-allergens');
+    if (aiBox) {
+      aiBox.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.il-ai-confirm, .il-ai-reject');
+        if (!btn) return;
+        const allergen = btn.dataset.allergen;
+        const confirm = btn.classList.contains('il-ai-confirm');
+        try {
+          await updateIngredientAllergen(ing.id, { allergen, action: confirm ? 'add' : 'remove' });
+          const row = btn.closest('.il-ai-row');
+          row.classList.add('il-ai-row--done');
+          row.querySelectorAll('button').forEach(b => b.remove());
+          row.insertAdjacentHTML('beforeend', `<span class="il-ai-result">${confirm ? 'Confirmed' : 'Removed'}</span>`);
+          showToast(confirm ? `Confirmed ${allergen}` : `Removed ${allergen}`);
+        } catch (err) {
+          console.warn('Update allergen failed:', err);
+          showToast('Could not update allergen. Please try again.', 'error');
+        }
+      });
+    }
 
     // Allergen toggle handler
     const allergenGrid = overlay.querySelector('#il-allergen-toggles');
@@ -339,6 +404,10 @@ export async function renderIngredientList(container) {
       const base_unit = overlay.querySelector('#il-edit-unit').value.trim();
       const unit_cost = storedCost(overlay.querySelector('#il-edit-cost').value, base_unit || ing.base_unit);
       const category = overlay.querySelector('#il-edit-cat').value;
+      const supplier = overlay.querySelector('#il-edit-supplier').value.trim();
+      const packText = overlay.querySelector('#il-edit-pack').value.trim();
+      const pack_size = packText === '' ? null : Number(packText);
+      const pack_unit = overlay.querySelector('#il-edit-pack-unit').value;
 
       if (!name) {
         showToast('Name is required', 'error');
@@ -348,9 +417,13 @@ export async function renderIngredientList(container) {
         showToast('Enter the cost as a number, e.g. 12.50', 'error');
         return;
       }
+      if (pack_size !== null && (!Number.isFinite(pack_size) || pack_size < 0)) {
+        showToast('Enter the pack size as a number, e.g. 2.5', 'error');
+        return;
+      }
 
       try {
-        await updateIngredient(ing.id, { name, unit_cost, base_unit, category });
+        await updateIngredient(ing.id, { name, unit_cost, base_unit, category, supplier, pack_size, pack_unit });
         closeModal();
         showToast('Ingredient updated');
         await load();

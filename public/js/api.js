@@ -87,6 +87,13 @@ export const updateIngredient = (id, data) => request(`/ingredients/${id}`, { me
 export const clearIngredientStock = () => request('/ingredients/clear-stock', { method: 'POST' });
 export const updateIngredientAllergen = (id, data) => request(`/ingredients/${id}/allergens`, { method: 'POST', body: data });
 
+// Orders (built by Claude through the connector)
+export const getOrders = (includeDone = false) => request(`/orders${includeDone ? '?include_done=1' : ''}`);
+export const getOrder = (id) => request(`/orders/${id}`);
+export const updateOrder = (id, data) => request(`/orders/${id}`, { method: 'PATCH', body: data });
+export const updateOrderItem = (orderId, itemId, status) => request(`/orders/${orderId}/items/${itemId}`, { method: 'PATCH', body: { status } });
+export const deleteOrder = (id) => request(`/orders/${id}`, { method: 'DELETE' });
+
 // Menus
 export const getMenus = () => request('/menus');
 export const getMenu = (id) => request(`/menus/${id}`);

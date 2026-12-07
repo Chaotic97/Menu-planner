@@ -5,6 +5,7 @@ const asyncHandler = require('../middleware/asyncHandler');
 
 const VALID_CATEGORIES = ['produce', 'dairy', 'meat', 'seafood', 'dry goods', 'spices', 'oils', 'other'];
 const VALID_ALLERGENS = ['celery','crustaceans','eggs','fish','gluten','lupin','milk','molluscs','mustard','nuts','peanuts','sesame','soy','sulphites'];
+const VALID_PACK_UNITS = ['', 'g', 'kg', 'ml', 'L', 'each'];
 
 const router = express.Router();
 
@@ -105,7 +106,7 @@ router.post('/', asyncHandler(async (req, res) => {
 // PUT /api/ingredients/:id - Update ingredient
 router.put('/:id', asyncHandler(async (req, res) => {
   const db = await getDb();
-  const { name, unit_cost, base_unit, category, g_per_ml, in_stock } = req.body;
+  const { name, unit_cost, base_unit, category, g_per_ml, in_stock, supplier, pack_size, pack_unit } = req.body;
 
   if (unit_cost !== undefined && (typeof unit_cost !== 'number' || isNaN(unit_cost) || unit_cost < 0)) {
     return res.status(400).json({ error: 'unit_cost must be a non-negative number' });
@@ -119,6 +120,15 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (in_stock !== undefined && typeof in_stock !== 'boolean' && in_stock !== 0 && in_stock !== 1) {
     return res.status(400).json({ error: 'in_stock must be true or false' });
   }
+  if (supplier !== undefined && typeof supplier !== 'string') {
+    return res.status(400).json({ error: 'supplier must be text' });
+  }
+  if (pack_size !== undefined && pack_size !== null && (typeof pack_size !== 'number' || isNaN(pack_size) || pack_size < 0)) {
+    return res.status(400).json({ error: 'pack_size must be a non-negative number or null' });
+  }
+  if (pack_unit !== undefined && !VALID_PACK_UNITS.includes(pack_unit)) {
+    return res.status(400).json({ error: `pack_unit must be one of: ${VALID_PACK_UNITS.filter(Boolean).join(', ')}` });
+  }
 
   const updates = [];
   const params = [];
@@ -128,6 +138,9 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (category) { updates.push('category = ?'); params.push(category); }
   if (g_per_ml !== undefined) { updates.push('g_per_ml = ?'); params.push(g_per_ml); }
   if (in_stock !== undefined) { updates.push('in_stock = ?'); params.push(in_stock ? 1 : 0); }
+  if (supplier !== undefined) { updates.push('supplier = ?'); params.push(supplier.trim().slice(0, 120)); }
+  if (pack_size !== undefined) { updates.push('pack_size = ?'); params.push(pack_size || null); }
+  if (pack_unit !== undefined) { updates.push('pack_unit = ?'); params.push(pack_unit); }
 
   if (!updates.length) return res.status(400).json({ error: 'Nothing to update' });
 

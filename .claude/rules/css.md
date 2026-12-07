@@ -32,6 +32,8 @@ Sub-sections:
 | `.sl-` | Shopping List |
 | `.st-` | Settings |
 | `.nt-` | Notifications |
+| `.or-` | Orders |
+| `.il-` | Ingredient List |
 
 Global components (`.btn`, `.card`, `.modal`, `.toast`, etc.) are unprefixed. New features with >3 classes get a prefix.
 

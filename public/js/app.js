@@ -5,6 +5,7 @@ import { renderMenuList } from './pages/menuList.js';
 import { renderMenuBuilder } from './pages/menuBuilder.js';
 import { renderTodoView } from './pages/todoView.js';
 import { renderShoppingList } from './pages/shoppingList.js';
+import { renderOrders, renderOrder } from './pages/orders.js';
 import { renderSpecials } from './pages/specials.js';
 import { renderServiceNotes } from './pages/serviceNotes.js';
 import { renderFlavorPairings } from './pages/flavorPairings.js';
@@ -37,6 +38,8 @@ const routes = [
     renderTodoView(appContent, params.get('menu') || null);
   }},
   { pattern: /^#\/shopping$/, handler: () => renderShoppingList(appContent, null) },
+  { pattern: /^#\/orders$/, handler: () => renderOrders(appContent) },
+  { pattern: /^#\/orders\/(\d+)$/, handler: (m) => renderOrder(appContent, m[1]) },
   { pattern: /^#\/menus\/(\d+)\/shopping$/, handler: (m) => renderShoppingList(appContent, m[1]) },
   { pattern: /^#\/menus\/(\d+)\/todos$/, handler: (m) => renderTodoView(appContent, m[1]) },
   { pattern: /^#\/menus\/(\d+)$/, handler: (m) => renderMenuBuilder(appContent, m[1]) },
