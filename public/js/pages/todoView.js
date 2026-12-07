@@ -1,8 +1,7 @@
-import { getMenus, getTasks, createTask, updateTask, deleteTask, getAiSettings, generateTasks } from '../api.js';
+import { getMenus, getTasks, createTask, updateTask, deleteTask, generateTasks } from '../api.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
-import { openDrawerWithPrompt } from '../components/chatDrawer.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
 import { todayStr, addDays } from '../utils/dates.js';
 
@@ -49,15 +48,6 @@ export async function renderTodoView(container, menuId) {
   let showCompleted = false;
   let filterPriority = '';
   let tasks = [];
-  let aiAvailable = false;
-
-  // Check AI availability once
-  try {
-    const settings = await getAiSettings();
-    aiAvailable = !!settings.hasApiKey;
-  } catch {
-    // AI not available
-  }
 
   async function loadTasks() {
     const params = {};
@@ -387,18 +377,6 @@ export async function renderTodoView(container, menuId) {
     }
   }
 
-  function handlePlanTasks() {
-    const selectedMenuId = filterMenuId;
-    const selectedMenu = menus.find(m => String(m.id) === selectedMenuId);
-    if (!selectedMenu) {
-      showToast('Select a menu first', 'warning');
-      return;
-    }
-    openDrawerWithPrompt(
-      `Help me plan tasks for the "${selectedMenu.name}" menu. Look up the menu, then go through each dish and ask me what prep needs to be done. Also ask about non-cooking tasks like plating, equipment setup, ordering, or anything else I might need to get done. After we talk it through, create the tasks for me.`
-    );
-  }
-
   async function renderPage() {
     await loadTasks();
 
@@ -411,7 +389,6 @@ export async function renderTodoView(container, menuId) {
         ${fromMenuBuilder && menuId ? `<a href="#/menus/${menuId}" class="btn btn-back">&larr; Back to Menu</a>` : ''}
         <h1>Tasks</h1>
         <div class="header-actions">
-          ${aiAvailable ? `<button id="td-plan-btn" class="btn btn-secondary" ${!filterMenuId ? 'disabled title="Select a menu first"' : ''}>Plan Tasks</button>` : ''}
           <button id="td-add-btn" class="btn btn-primary">+ Add Task</button>
         </div>
       </div>
@@ -447,8 +424,6 @@ export async function renderTodoView(container, menuId) {
     // Add task button
     container.querySelector('#td-add-btn')?.addEventListener('click', () => openAddTaskModal());
 
-    // Plan tasks button
-    container.querySelector('#td-plan-btn')?.addEventListener('click', () => handlePlanTasks());
 
     // Empty-state actions (golden path: generate a prep list from the menu)
     container.querySelector('#td-generate-empty')?.addEventListener('click', (e) => handleGenerateFromMenu(e.currentTarget));
@@ -457,12 +432,6 @@ export async function renderTodoView(container, menuId) {
     // Filter: menu
     container.querySelector('#td-filter-menu')?.addEventListener('change', async (e) => {
       filterMenuId = e.target.value;
-      // Update Plan button state
-      const planBtn = container.querySelector('#td-plan-btn');
-      if (planBtn) {
-        planBtn.disabled = !filterMenuId;
-        planBtn.title = filterMenuId ? '' : 'Select a menu first';
-      }
       await loadTasks();
       renderContent();
     });

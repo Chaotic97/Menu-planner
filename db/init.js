@@ -15,6 +15,8 @@ async function init() {
     DROP TABLE IF EXISTS ai_usage CASCADE;
     DROP TABLE IF EXISTS ai_history CASCADE;
     DROP TABLE IF EXISTS chefsheets CASCADE;
+    DROP TABLE IF EXISTS oauth_tokens CASCADE;
+    DROP TABLE IF EXISTS oauth_clients CASCADE;
     DROP TABLE IF EXISTS passkey_credentials CASCADE;
     DROP TABLE IF EXISTS service_notes CASCADE;
     DROP TABLE IF EXISTS tasks CASCADE;

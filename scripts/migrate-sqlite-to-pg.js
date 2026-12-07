@@ -43,10 +43,6 @@ const TABLES = [
   'service_notes',
   'passkey_credentials',
   'ai_history',
-  'ai_usage',
-  'ai_conversations',
-  'ai_messages',
-  'chefsheets',
 ];
 
 // Columns to skip per table (removed in migrations)

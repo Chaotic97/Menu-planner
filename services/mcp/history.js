@@ -1,6 +1,7 @@
 /**
- * AI History — snapshot system for undo.
- * Saves entity state before AI mutations, restores on undo.
+ * Undo history for changes made through the Claude connector.
+ * Saves entity state before a tool changes it; undo_change restores it.
+ * Rows live in the ai_history table and are purged after 24 hours.
  */
 
 const { getDb } = require('../../db/database');

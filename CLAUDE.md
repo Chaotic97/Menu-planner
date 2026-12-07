@@ -16,8 +16,6 @@ Chef-focused menu planning app: dishes with costed ingredients → menus → EU 
 | Real-time | WebSocket (ws) | Broadcasts on every CRUD mutation |
 | Auth | bcrypt + @simplewebauthn (server/browser) v13 | Password + passkey (WebAuthn) login |
 | Claude connector | MCP server (@modelcontextprotocol/sdk) at `/mcp` + built-in OAuth 2.1 | Use PlateStack from Claude chat / any MCP client |
-| AI (text) | Claude Haiku via @anthropic-ai/vertex-sdk | Function calling, context-aware command bar, GCP ADC auth |
-| AI (vision/voice) | Gemini 2.5 Flash via @google-cloud/vertexai | Chef sheet OCR, image extraction, voice transcription |
 | CSS | Single stylesheet | `public/css/style.css`, CSS custom properties |
 | PWA | service-worker.js | Cache-first static, network-only `/api/` |
 
@@ -41,15 +39,14 @@ db/schema-pg.sql             — PostgreSQL schema (all tables + indexes, citext
 db/seed-pg.sql               — Allergen keyword seed data
 middleware/                   — auth.js, asyncHandler.js, rateLimit.js
 services/                    — Business logic (allergens, costs, importers, exporters)
-services/ai/                 — aiService.js, aiTools.js, aiContext.js, aiHistory.js
-services/mcp/                — mcpServer.js (tools over MCP), oauthStore.js (connector OAuth)
-routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, ai, calendar, oauth (root: /.well-known, /oauth/*), mcp (root: /mcp)
+services/mcp/                — tools.js (tool registry + handlers), mcpServer.js (tools over MCP), history.js (undo snapshots), oauthStore.js (connector OAuth)
+routes/                      — auth, dishes, ingredients, menus, todos, today, serviceNotes, notifications, settings, calendar, oauth (root: /.well-known, /oauth/*), mcp (root: /mcp)
 public/index.html            — SPA shell with sidebar + mobile bottom tab bar
 public/js/app.js             — Hash router, auth, theme, sidebar state
 public/js/api.js             — SOLE HTTP layer (never call fetch() elsewhere)
 public/js/sync.js            — WebSocket client, dispatches sync:TYPE events
 public/js/pages/             — One file per page, each exports renderXxx(container)
-public/js/components/        — Reusable UI: modal, toast, actionMenu, collapsible, commandBar, chatDrawer
+public/js/components/        — Reusable UI: modal, toast, actionMenu, collapsible
 public/js/utils/             — escapeHtml, notifications, printSheet
 public/css/style.css         — All styles (~8000 lines)
 tests/                       — Unit tests (pure functions)
@@ -103,7 +100,7 @@ tests/helpers/               — setupTestApp.js, auth.js
 - **Soft deletes**: Records with `deleted_at` older than 7 days are hard-deleted on startup.
 
 ### Claude connector (MCP)
-- `POST /mcp` (stateless Streamable HTTP) exposes the `aiTools.js` handlers as MCP tools (`services/mcp/mcpServer.js`). Tools with `autoApprove` are `readOnlyHint`; `delete_*` / `remove_*` / `merge_*` / `cleanup_recipe` / `undo_change` are `destructiveHint`. Stubs the in-app model used to finish are hidden (`HIDDEN`).
+- `POST /mcp` (stateless Streamable HTTP) exposes the `services/mcp/tools.js` handlers as MCP tools (`services/mcp/mcpServer.js`). Tools marked `readOnly: true` are `readOnlyHint` (never mark a tool that writes); `delete_*` / `remove_*` / `merge_*` / `cleanup_recipe` / `undo_change` are `destructiveHint`. Stubs the old in-app model used to finish are hidden (`HIDDEN`). There is no in-app AI any more: Claude, through the connector, is the assistant.
 - Auth is our own OAuth 2.1 server (`routes/oauth.js`): discovery at `/.well-known/oauth-*`, dynamic client registration, PKCE S256 required, 1 h access / 60-day rotating refresh tokens. Approval needs a signed-in session; signed-out users go through `/app#/login` and `afterLogin()` returns them (only to `/oauth/authorize?`).
 - No browser sends `X-Client-Date` on connector calls: "today" comes from the `kitchen_timezone` setting saved at approval (`clockInTimeZone()` / `runWithClock()` in `services/clock.js`).
 - These routes are mounted at the root, outside `/api`, so `authMiddleware` does not cover them — each checks auth itself.
@@ -140,10 +137,8 @@ tests/helpers/               — setupTestApp.js, auth.js
 | `weekly_specials` | dish_id, week_start/end, notes, is_active |
 | `tasks` | type (prep/custom), source (auto/manual), priority, timing_bucket, menu_id, source_dish_id |
 | `service_notes` | date, shift (all/am/lunch/pm/prep), title, content |
-| `settings` | key/value store (password, AI config, email, etc.) |
-| `ai_history` | Undo snapshots, 24h auto-purge |
-| `ai_usage` | Token tracking per API call |
-| `ai_conversations` / `ai_messages` | Chat drawer, 7-day auto-purge |
+| `settings` | key/value store (password, email, kitchen_timezone, etc.) |
+| `ai_history` | Undo snapshots for connector changes (`undo_change`), 24h auto-purge |
 | `passkey_credentials` | WebAuthn credentials (id, public_key, counter, transports) |
 | `oauth_clients` / `oauth_tokens` | Claude connector: registered clients, SHA-256 of access/refresh tokens |
 
@@ -160,7 +155,7 @@ celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, mustard, nuts, p
 - **DNS**: Google Cloud DNS (`platestack-zone`)
 - **Deploy**: `git push` → SSH → `cd /opt/menu-planner && git pull && npm install && pm2 restart menu-planner`
 - **PM2**: Config in `ecosystem.config.js` (gitignored, contains secrets). Must start with `NODE_ENV=production`.
-- **Env vars**: DATABASE_URL, SESSION_SECRET, GMAIL_USER, GMAIL_APP_PASSWORD, APP_URL, UPLOADS_PATH, SESSIONS_PATH, NODE_ENV, RP_ID, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, VERTEX_PROJECT_ID, VERTEX_REGION
+- **Env vars**: DATABASE_URL, SESSION_SECRET, GMAIL_USER, GMAIL_APP_PASSWORD, APP_URL, UPLOADS_PATH, SESSIONS_PATH, NODE_ENV, RP_ID, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 - **WebAuthn config**: `IS_PROD` detected from `NODE_ENV=production` OR `APP_URL=https://platestack.app`. RP_ID defaults to `platestack.app` (prod) or `localhost` (dev)
 - **SSL**: Let's Encrypt cert at `/etc/letsencrypt/live/platestack.app/` (manual renewal needed before expiry)
 
@@ -175,4 +170,4 @@ GitHub Actions on push/PR to main: Node 20/22 matrix + PostgreSQL 16 service con
 @.claude/rules/css.md
 @.claude/rules/tests.md
 @.claude/rules/print-system.md
-@.claude/rules/ai-system.md
+@.claude/rules/mcp-connector.md

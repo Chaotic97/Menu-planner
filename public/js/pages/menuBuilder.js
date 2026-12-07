@@ -10,7 +10,6 @@ import { ALLERGEN_LIST, CATEGORY_ORDER, capitalize } from '../data/allergens.js'
 import { autoNormalize } from '../utils/unitConversion.js';
 import { printSheet, sheetHead, sheetChips, sheetSteps, sheetSubstitutions, shoppingTable, shoppingQty } from '../utils/printSheet.js';
 import { loadingHTML } from '../utils/loadingState.js';
-import { openDrawerWithPrompt } from '../components/chatDrawer.js';
 import { todayStr, toLocalDateStr } from '../utils/dates.js';
 
 const GRIP_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="3" r="1.3"/><circle cx="11" cy="3" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="13" r="1.3"/><circle cx="11" cy="13" r="1.3"/></svg>';
@@ -515,12 +514,6 @@ function setupHeaderActions(container, menuId, isHouse, ctx) {
       { label: 'Print Service Sheet', icon: '🖨', onClick: () => showKitchenPrint(menuId, 'service') },
       { label: 'Print Prep Sheet', icon: '🖨', onClick: () => showKitchenPrint(menuId, 'prep') },
       { label: 'Scale for Event', icon: '⚖', onClick: () => showScaleModal(menuId, ctx) },
-      { label: 'Plan Tasks', icon: '✓', onClick: () => {
-        const menuName = ctx.menu?.name || 'this';
-        openDrawerWithPrompt(
-          `Help me plan tasks for the "${menuName}" menu. Look up the menu, then go through each dish and ask me what prep needs to be done. Also ask about non-cooking tasks like plating, equipment setup, ordering, or anything else I might need to get done. After we talk it through, create the tasks for me.`
-        );
-      }},
       { label: 'View Tasks', icon: '📋', onClick: () => { window.location.hash = `#/todos?menu=${menuId}`; } },
     ];
     if (isHouse) {

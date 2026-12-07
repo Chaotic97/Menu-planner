@@ -1,7 +1,6 @@
-const CACHE_VERSION = 13;
+const CACHE_VERSION = 14;
 const CACHE_NAME = 'platestack-v' + CACHE_VERSION;
 const API_CACHE_NAME = 'platestack-api-v1';
-const STT_CACHE_NAME = 'platestack-stt-v1';
 
 // Core app shell to pre-cache
 const PRECACHE_URLS = [
@@ -25,9 +24,7 @@ const PRECACHE_URLS = [
   // Components
   '/js/components/actionMenu.js',
   '/js/components/allergenBadges.js',
-  '/js/components/chatDrawer.js',
   '/js/components/collapsible.js',
-  '/js/components/commandBar.js',
   '/js/components/lightbox.js',
   '/js/components/modal.js',
   '/js/components/toast.js',
@@ -40,8 +37,6 @@ const PRECACHE_URLS = [
   '/js/data/units.js',
   // Pages
   '/js/pages/calendar.js',
-  '/js/pages/chefsheet.js',
-  '/js/pages/chefsheetPreview.js',
   '/js/pages/dishForm.js',
   '/js/pages/dishList.js',
   '/js/pages/dishView.js',
@@ -63,7 +58,6 @@ const PRECACHE_URLS = [
   '/js/utils/markdown.js',
   '/js/utils/notifications.js',
   '/js/utils/printSheet.js',
-  '/js/utils/speechToText.js',
   '/js/utils/unitConversion.js',
 ];
 
@@ -84,7 +78,7 @@ self.addEventListener('install', (event) => {
 
 // Activate: clean up old caches (including stale API cache on version bump)
 self.addEventListener('activate', (event) => {
-  const keep = new Set([CACHE_NAME, API_CACHE_NAME, STT_CACHE_NAME]);
+  const keep = new Set([CACHE_NAME, API_CACHE_NAME]);
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k)))
@@ -121,21 +115,6 @@ self.addEventListener('notificationclick', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-
-  // Cache Transformers.js CDN files (library code for offline STT)
-  if (request.method === 'GET' && url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('transformers')) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((res) => {
-          const clone = res.clone();
-          caches.open(STT_CACHE_NAME).then((cache) => cache.put(request, clone));
-          return res;
-        });
-      })
-    );
-    return;
-  }
 
   // Skip non-GET and cross-origin
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;

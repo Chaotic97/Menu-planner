@@ -12,8 +12,7 @@ router.get('/backup', asyncHandler(async (req, res) => {
     'dish_allergens', 'ingredient_allergens', 'menus', 'menu_courses', 'menu_dishes',
     'weekly_specials', 'tags', 'dish_tags', 'dish_substitutions', 'dish_section_headers',
     'dish_components', 'dish_directions', 'dish_service_directions', 'tasks',
-    'service_notes', 'settings', 'ai_history', 'ai_usage',
-    'ai_conversations', 'ai_messages', 'chefsheets'];
+    'service_notes', 'settings'];
 
   const backup = {};
   for (const table of tables) {
@@ -33,9 +32,9 @@ router.get('/backup', asyncHandler(async (req, res) => {
   res.json(backup);
 }));
 
-// POST /api/settings/restore — no longer supported (use Cloud SQL backups)
+// POST /api/settings/restore — no longer supported (restore from the server's nightly pg_dump backups)
 router.post('/restore', asyncHandler(async (req, res) => {
-  res.status(400).json({ error: 'Database restore is managed via Cloud SQL backups. Contact your administrator.' });
+  res.status(400).json({ error: 'Restoring from a file is not supported. The server keeps nightly database backups; restore one of those instead.' });
 }));
 
 module.exports = router;

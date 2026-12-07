@@ -1,5 +1,5 @@
 ---
-globs: ["public/js/utils/printSheet.js", "public/js/pages/dishView.js", "public/js/pages/menuBuilder.js", "public/js/pages/shoppingList.js", "public/js/pages/chefsheet.js"]
+globs: ["public/js/utils/printSheet.js", "public/js/pages/dishView.js", "public/js/pages/menuBuilder.js", "public/js/pages/shoppingList.js"]
 ---
 # Print System — iOS-Critical Rules
 
