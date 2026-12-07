@@ -12,7 +12,7 @@ Chef-focused menu planning app: dishes with costed ingredients → menus → EU 
 |-------|-----------|----------------|
 | Backend | Node.js + Express 4 | **CommonJS only** (`require`/`module.exports`) |
 | Frontend | Vanilla JS | **ES modules only** (`import`/`export`), no bundler |
-| Database | PostgreSQL via pg (node-postgres) | Cloud SQL, async queries via Pool |
+| Database | PostgreSQL via pg (node-postgres) | Self-hosted on the app VM, async queries via Pool |
 | Real-time | WebSocket (ws) | Broadcasts on every CRUD mutation |
 | Auth | bcrypt + @simplewebauthn (server/browser) v13 | Password + passkey (WebAuthn) login |
 | AI (text) | Claude Haiku via @anthropic-ai/vertex-sdk | Function calling, context-aware command bar, GCP ADC auth |
@@ -142,8 +142,9 @@ celery, gluten, crustaceans, eggs, fish, lupin, milk, molluscs, mustard, nuts, p
 `all` · `am` · `lunch` · `pm` · `prep`
 
 ## Deployment
-- **Domain**: platestack.app (GCE VM `platestack-vm` us-east1-b, PM2, nginx + HTTPS)
-- **Database**: Cloud SQL PostgreSQL 16 (`platestack-db`, us-east1)
+- **Domain**: platestack.app (GCE VM `platestack-vm` us-east1-b, **e2-micro free tier** + 1 GB swap, PM2, nginx + HTTPS)
+- **Database**: PostgreSQL 16 on the same VM (localhost only, tuned in `/etc/postgresql/16/main/conf.d/platestack.conf`). Moved off Cloud SQL on 2026-12-07.
+- **Backups**: `/usr/local/bin/platestack-backup` runs nightly at 04:15 UTC (cron, user `dylan`): `pg_dump` → `~/db-backups` (14 days) + `gs://platestack-prod-db-backups` (60-day lifecycle). Restore: `pg_restore --no-owner --role=platestack_app -d platestack < file.dump` as `postgres`.
 - **DNS**: Google Cloud DNS (`platestack-zone`)
 - **Deploy**: `git push` → SSH → `cd /opt/menu-planner && git pull && npm install && pm2 restart menu-planner`
 - **PM2**: Config in `ecosystem.config.js` (gitignored, contains secrets). Must start with `NODE_ENV=production`.
