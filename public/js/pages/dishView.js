@@ -35,52 +35,70 @@ export async function renderDishView(container, dishId) {
     for (const row of dish.ingredients) {
       if (row.row_type === 'section') {
         html += `<div class="dv-ing-section">${escapeHtml(row.label)}</div>`;
-      } else {
-        const gPerMl = row.g_per_ml || 1; // default to water density (1 g/ml) for cross-category conversion
-        const compatUnits = row.quantity ? allCompatibleUnits(row.unit, gPerMl) : [];
-        const qty = row.quantity ? `<span class="dv-ing-qty" data-orig-qty="${row.quantity}" data-orig-unit="${escapeHtml(row.unit)}" data-g-per-ml="${gPerMl}">${row.quantity} ${escapeHtml(row.unit)}</span>` : '';
-        const unitInput = row.quantity && compatUnits.length ? `<span class="dv-unit-convert"><input type="text" class="dv-unit-input" list="dv-units-${row.ingredient_id}" placeholder="${escapeHtml(row.unit)}" data-ingredient-id="${row.ingredient_id}" data-orig-unit="${escapeHtml(row.unit)}" data-orig-qty="${row.quantity}" data-g-per-ml="${gPerMl}" title="Type a unit to convert"><datalist id="dv-units-${row.ingredient_id}">${compatUnits.map(u => `<option value="${escapeHtml(u)}">`).join('')}</datalist></span>` : '';
-        const prep = row.prep_note ? `<span class="dv-ing-prep">${escapeHtml(row.prep_note)}</span>` : '';
-        const ingAllergens = row.allergens && row.allergens.length ? renderAllergenBadges(row.allergens, true) : '';
-        html += `
-          <div class="dv-ing-row">
-            <span class="dv-ing-name">${escapeHtml(row.ingredient_name)}${ingAllergens ? ' ' + ingAllergens : ''}</span>
-            <span class="dv-ing-right">${qty}${unitInput}${prep}</span>
-          </div>`;
+        continue;
       }
+      const gPerMl = row.g_per_ml || 1; // default to water density (1 g/ml) for cross-category conversion
+      const compatUnits = row.quantity ? allCompatibleUnits(row.unit, gPerMl).filter(u => u !== row.unit) : [];
+      let amount = '';
+      if (row.quantity) {
+        const qty = `<span class="dv-ing-qty" data-orig-qty="${row.quantity}" data-orig-unit="${escapeHtml(row.unit)}" data-g-per-ml="${gPerMl}">${row.quantity} ${escapeHtml(row.unit)}</span>`;
+        // The amount itself is the unit picker: a native select laid over it.
+        amount = compatUnits.length
+          ? `<span class="dv-unit-pick" title="Show in another unit">${qty}<select class="dv-unit-select" aria-label="Unit for ${escapeHtml(row.ingredient_name)}">
+              <option value="">${escapeHtml(row.unit)} (as written)</option>
+              ${compatUnits.map(u => `<option value="${escapeHtml(u)}">${escapeHtml(u)}</option>`).join('')}
+            </select></span>`
+          : qty;
+      }
+      const prep = row.prep_note ? `<span class="dv-ing-prep">${escapeHtml(row.prep_note)}</span>` : '';
+      const ingAllergens = row.allergens && row.allergens.length ? renderAllergenBadges(row.allergens, true) : '';
+      html += `
+        <div class="dv-ing-row" role="checkbox" aria-checked="false" tabindex="0">
+          <span class="dv-ing-amount">${amount}</span>
+          <span class="dv-ing-what">
+            <span class="dv-ing-name">${escapeHtml(row.ingredient_name)}</span>${prep}${ingAllergens ? ' ' + ingAllergens : ''}
+          </span>
+        </div>`;
     }
     html += '</div>';
     return html;
   }
 
-  // Cost summary — just totals, not full table
-  function renderCostSummary() {
-    const combined = dish.cost ? (dish.cost.combinedTotal ?? dish.cost.totalCost ?? 0) : 0;
+  const costLines = (dish.cost && dish.cost.lineItems) || [];
+  const uncosted = costLines.filter(l => l.cost === null || l.cost === undefined).length;
+  const costLink = '<a href="#/ingredients" class="dv-cost-link" data-uncosted-link>Add costs</a>';
+
+  // Cost summary — just totals, not full table. `target` = portions shown.
+  function renderCostSummary(multiplier = 1, target = dish.batch_yield || 1) {
+    const base = dish.cost ? (dish.cost.combinedTotal ?? dish.cost.totalCost ?? 0) : 0;
+    const price = dish.suggested_price ? Number(dish.suggested_price) : 0;
+    const priceRow = price ? `<div class="dv-cost-row"><span>Selling price</span><span>$${price.toFixed(2)}</span></div>` : '';
     // Price set but nothing costed yet: show the price and say what's missing,
     // rather than rendering an empty card.
-    if (!combined) {
-      if (!dish.suggested_price) return '';
-      return `<div class="dv-cost-row"><span>Selling price</span><span>$${Number(dish.suggested_price).toFixed(2)}</span></div>
-        <p class="dv-cost-hint">Add ingredient costs to see the food cost %.</p>`;
+    if (!base) {
+      if (!price) return '';
+      return `${priceRow}
+        <p class="dv-cost-hint">No ingredient costs yet, so there is no food cost %. ${costLink}</p>`;
     }
-    const costPerPortion = dish.cost.costPerPortion ?? combined;
-    const batchYield = dish.cost.batchYield || 1;
-    const pct = dish.food_cost_percent;
+    const combined = base * multiplier;
+    const costPerPortion = combined / target;
+    const pct = price ? Math.round((costPerPortion / price) * 10000) / 100 : null;
     const pctClass = pct === null ? '' : pct > 35 ? 'cost-badge-red' : pct > 30 ? 'cost-badge-yellow' : 'cost-badge-green';
 
     let html = '';
-    if (batchYield > 1) {
+    if (target > 1) {
       html += `<div class="dv-cost-row">
-        <span>Batch cost (${batchYield} portions)</span>
+        <span>Batch cost (${target} portions)</span>
         <span>$${combined.toFixed(2)}</span>
       </div>`;
     }
     html += `<div class="dv-cost-row">
-      <span>${batchYield > 1 ? 'Cost per portion' : 'Food cost'}</span>
-      <span>$${costPerPortion.toFixed(2)}${pct !== null ? ` <span class="cost-badge ${pctClass}">(${pct}%)</span>` : ''}</span>
+      <span>${target > 1 ? 'Cost per portion' : 'Food cost'}</span>
+      <span>$${costPerPortion.toFixed(2)}${pct !== null ? ` <span class="cost-badge ${pctClass}">${pct}%</span>` : ''}</span>
     </div>`;
-    if (dish.suggested_price) {
-      html += `<div class="dv-cost-row"><span>Selling price</span><span>$${Number(dish.suggested_price).toFixed(2)}</span></div>`;
+    html += priceRow;
+    if (uncosted) {
+      html += `<p class="dv-cost-hint">${uncosted} of ${costLines.length} ingredients ${uncosted === 1 ? 'has' : 'have'} no cost, so this is understated. ${costLink}</p>`;
     }
     return html;
   }
@@ -133,8 +151,13 @@ export async function renderDishView(container, dishId) {
           <div class="dv-card-title-row">
             <h3 class="dv-card-title" style="margin:0;">Ingredients</h3>
             <div class="dv-scale-control">
-              <label for="dv-scale-input" class="dv-scale-label">Scale:</label>
-              <input type="number" id="dv-scale-input" class="input dv-scale-input" step="0.5" min="0.5" value="${dish.batch_yield || 1}" title="Scale recipe to this many portions">
+              <button type="button" class="dv-scale-reset" id="dv-scale-reset" hidden>Reset</button>
+              <label for="dv-scale-input" class="dv-scale-label">Portions</label>
+              <div class="dv-stepper">
+                <button type="button" class="dv-step-btn" id="dv-scale-dec" aria-label="Fewer portions">&minus;</button>
+                <input type="number" id="dv-scale-input" class="dv-scale-input" inputmode="decimal" step="0.5" min="0.5" value="${dish.batch_yield || 1}" aria-label="Portions to make">
+                <button type="button" class="dv-step-btn" id="dv-scale-inc" aria-label="More portions">+</button>
+              </div>
             </div>
           </div>
           <div id="dv-ingredients-container">
@@ -162,7 +185,7 @@ export async function renderDishView(container, dishId) {
                     return `<div class="dv-dir-section">${escapeHtml(d.text)}</div>`;
                   }
                   stepNum++;
-                  return `<div class="dv-dir-step"><span class="dv-dir-num">${stepNum}</span><span class="dv-dir-text">${escapeHtml(d.text)}</span></div>`;
+                  return `<div class="dv-dir-step" role="checkbox" aria-checked="false" tabindex="0"><span class="dv-dir-num">${stepNum}</span><span class="dv-dir-text">${escapeHtml(d.text)}</span></div>`;
                 }).join('');
               })()}
             </div>
@@ -185,7 +208,7 @@ export async function renderDishView(container, dishId) {
                     return `<div class="dv-dir-section">${escapeHtml(d.text)}</div>`;
                   }
                   stepNum++;
-                  return `<div class="dv-dir-step"><span class="dv-dir-num">${stepNum}</span><span class="dv-dir-text">${escapeHtml(d.text)}</span></div>`;
+                  return `<div class="dv-dir-step" role="checkbox" aria-checked="false" tabindex="0"><span class="dv-dir-num">${stepNum}</span><span class="dv-dir-text">${escapeHtml(d.text)}</span></div>`;
                 }).join('');
               })()}
             </div>
@@ -207,7 +230,7 @@ export async function renderDishView(container, dishId) {
         ${(dish.cost && (dish.cost.combinedTotal || dish.cost.totalCost || dish.suggested_price)) ? `
           <div class="dv-card">
             <h3 class="dv-card-title">Costing</h3>
-            ${renderCostSummary()}
+            <div id="dv-cost-body">${renderCostSummary()}</div>
           </div>
         ` : ''}
 
@@ -274,68 +297,80 @@ export async function renderDishView(container, dishId) {
     }
 
     // Update cost summary
-    const costRows = container.querySelectorAll('.dv-cost-row');
-    if (costRows.length && dish.cost) {
-      const combined = (dish.cost.combinedTotal ?? dish.cost.totalCost) * activeMultiplier;
-      const costPerPortion = combined / target;
-      const pct = dish.suggested_price ? Math.round((costPerPortion / dish.suggested_price) * 10000) / 100 : null;
-      const pctClass = pct === null ? '' : pct > 35 ? 'cost-badge-red' : pct > 30 ? 'cost-badge-yellow' : 'cost-badge-green';
+    const costBody = container.querySelector('#dv-cost-body');
+    if (costBody) costBody.innerHTML = renderCostSummary(activeMultiplier, target);
 
-      // Re-render cost summary in place
-      const costCard = container.querySelector('.dv-sidebar .dv-card');
-      if (costCard) {
-        const titleEl = costCard.querySelector('.dv-card-title');
-        let html = '';
-        if (target > 1) {
-          html += `<div class="dv-cost-row"><span>Batch cost (${target} portions)</span><span>$${combined.toFixed(2)}</span></div>`;
-        }
-        html += `<div class="dv-cost-row"><span>${target > 1 ? 'Cost per portion' : 'Food cost'}</span>`;
-        html += `<span>$${costPerPortion.toFixed(2)}${pct !== null ? ` <span class="cost-badge ${pctClass}">(${pct}%)</span>` : ''}</span></div>`;
-        if (dish.suggested_price) {
-          html += `<div class="dv-cost-row"><span>Selling price</span><span>$${Number(dish.suggested_price).toFixed(2)}</span></div>`;
-        }
-        // Keep title, replace content
-        costCard.innerHTML = '';
-        costCard.appendChild(titleEl);
-        costCard.insertAdjacentHTML('beforeend', html);
-      }
-    }
+    const resetBtn = container.querySelector('#dv-scale-reset');
+    if (resetBtn) resetBtn.hidden = target === batchYield;
+  }
+
+  function stepPortions(dir) {
+    const current = parseFloat(scaleInput.value) || batchYield;
+    // Whole steps from a whole number; otherwise snap to the next whole number.
+    const next = Number.isInteger(current) ? current + dir : (dir > 0 ? Math.ceil(current) : Math.floor(current));
+    scaleInput.value = Math.max(0.5, next);
+    updateScaledDisplay();
   }
 
   if (scaleInput) {
     scaleInput.addEventListener('input', updateScaledDisplay);
+    container.querySelector('#dv-scale-dec').addEventListener('click', () => stepPortions(-1));
+    container.querySelector('#dv-scale-inc').addEventListener('click', () => stepPortions(1));
+    container.querySelector('#dv-scale-reset').addEventListener('click', () => {
+      scaleInput.value = batchYield;
+      updateScaledDisplay();
+    });
   }
 
-  // Inline unit conversion inputs
-  container.querySelectorAll('.dv-unit-input').forEach(input => {
-    input.addEventListener('input', () => {
-      const targetUnit = input.value.trim();
-      const origUnit = input.dataset.origUnit;
-      const origQty = parseFloat(input.dataset.origQty) || 0;
-      const gPerMl = parseFloat(input.dataset.gPerMl) || 0;
-      const qtyEl = input.closest('.dv-ing-row')?.querySelector('.dv-ing-qty');
-      if (!qtyEl || !origQty) return;
+  // Remember to show uncosted ingredients first when following "Add costs"
+  container.addEventListener('click', (e) => {
+    if (e.target.closest('[data-uncosted-link]')) sessionStorage.setItem('il_filter', 'uncosted');
+  });
 
-      if (!targetUnit || targetUnit === origUnit) {
-        // Reset to original (with current scale applied)
+  // Cross lines off while cooking. Kept for this visit only.
+  const toggleDone = (el) => {
+    const done = el.classList.toggle('is-done');
+    if (el.hasAttribute('aria-checked')) el.setAttribute('aria-checked', String(done));
+  };
+  container.querySelectorAll('.dv-ing-row, .dv-dir-step').forEach(el => {
+    el.addEventListener('click', (e) => {
+      if (e.target.closest('.dv-unit-pick')) return;
+      if (window.getSelection && String(window.getSelection())) return; // selecting text, not ticking
+      toggleDone(el);
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.target !== el || (e.key !== ' ' && e.key !== 'Enter')) return;
+      e.preventDefault();
+      toggleDone(el);
+    });
+  });  if (scaleInput) {
+    scaleInput.addEventListener('input', updateScaledDisplay);
+  }
+
+  // Unit picker: tap an amount to see it in another unit
+  container.querySelectorAll('.dv-unit-select').forEach(select => {
+    select.addEventListener('change', () => {
+      const qtyEl = select.closest('.dv-unit-pick')?.querySelector('.dv-ing-qty');
+      if (!qtyEl) return;
+      const origUnit = qtyEl.dataset.origUnit;
+      const scaled = (parseFloat(qtyEl.dataset.origQty) || 0) * activeMultiplier;
+      const targetUnit = select.value;
+
+      if (!targetUnit) {
         delete qtyEl.dataset.displayUnit;
-        const scaled = origQty * activeMultiplier;
         const norm = autoNormalize(scaled, origUnit);
         qtyEl.textContent = `${norm.qty} ${norm.unit}`;
-        input.classList.remove('dv-unit-input--invalid');
         return;
       }
-
-      const scaled = origQty * activeMultiplier;
-      const converted = convertWithDensity(scaled, origUnit, targetUnit, gPerMl);
-      if (converted !== null) {
-        qtyEl.dataset.displayUnit = targetUnit;
-        const norm = autoNormalize(converted, targetUnit);
-        qtyEl.textContent = `${norm.qty} ${norm.unit}`;
-        input.classList.remove('dv-unit-input--invalid');
-      } else {
-        input.classList.add('dv-unit-input--invalid');
+      const converted = convertWithDensity(scaled, origUnit, targetUnit, parseFloat(qtyEl.dataset.gPerMl) || 0);
+      if (converted === null) {
+        select.value = qtyEl.dataset.displayUnit || '';
+        showToast(`Can't convert ${origUnit} to ${targetUnit}`, 'error');
+        return;
       }
+      qtyEl.dataset.displayUnit = targetUnit;
+      const norm = autoNormalize(converted, targetUnit);
+      qtyEl.textContent = `${norm.qty} ${norm.unit}`;
     });
   });
 

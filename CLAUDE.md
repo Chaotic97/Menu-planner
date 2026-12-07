@@ -95,6 +95,9 @@ tests/helpers/               — setupTestApp.js, auth.js
 - **Directions vs chefs_notes**: Structured steps in `dish_directions` table. Legacy `chefs_notes` is fallback. Adding steps clears `chefs_notes` on save.
 - **Ingredient rows**: `GET /api/dishes/:id` returns mixed `row_type: 'ingredient'` and `row_type: 'section'` — filter before cost calcs.
 - **Batch yield**: `dishes.batch_yield` (REAL, default 1) = portions per batch. `cost_per_portion = total_cost / batch_yield`.
+- **Menu price is per cover**: `menus.sell_price` is the price per cover. Menu food cost % = `total_food_cost / (sell_price × expected_covers)` (covers default to 1) — see `menuRevenue()` in `routes/menus.js`.
+- **Ingredient costs**: stored per base unit (`unit_cost` per g / ml / each). The Ingredients page shows and accepts them per kg / per L and converts on save.
+- **Ingredient categories**: `INGREDIENT_CATEGORIES` in `public/js/data/units.js` must match the CHECK constraint in `schema-pg.sql` and `VALID_CATEGORIES` in `routes/ingredients.js`.
 - **Soft deletes**: Records with `deleted_at` older than 7 days are hard-deleted on startup.
 
 ### Session & Auth

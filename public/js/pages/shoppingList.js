@@ -1,10 +1,29 @@
-import { getMenus, getShoppingList, getScaledShoppingList } from '../api.js';
+import { getMenus, getShoppingList, getScaledShoppingList, updateIngredient, clearIngredientStock } from '../api.js';
 import { escapeHtml } from '../utils/escapeHtml.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../components/modal.js';
 import { createActionMenu } from '../components/actionMenu.js';
 import { printSheet, sheetHead, shoppingTable, shoppingQty } from '../utils/printSheet.js';
 import { loadingHTML, emptyStateHTML } from '../utils/loadingState.js';
+import { todayStr } from '../utils/dates.js';
+
+const LAST_MENU_KEY = 'sl_last_menu';
+
+// With no menu in the URL: the one you had open last, else the next event,
+// else the only menu there is.
+function defaultMenuId(menus) {
+  let last = null;
+  try { last = parseInt(localStorage.getItem(LAST_MENU_KEY)); } catch { /* storage blocked */ }
+  if (last && menus.some(m => m.id === last)) return last;
+  const today = todayStr();
+  const upcoming = menus
+    .filter(m => m.event_date && m.event_date >= today)
+    .sort((a, b) => a.event_date.localeCompare(b.event_date));
+  if (upcoming.length) return upcoming[0].id;
+  return menus.length === 1 ? menus[0].id : null;
+}
+
+const titleCase = (str) => str.charAt(0).toUpperCase() + str.slice(1);
 
 export async function renderShoppingList(container, menuId) {
   container.innerHTML = loadingHTML('Loading...');
@@ -17,7 +36,7 @@ export async function renderShoppingList(container, menuId) {
     return;
   }
 
-  let activeMenuId = menuId ? parseInt(menuId) : null;
+  let activeMenuId = menuId ? parseInt(menuId) : defaultMenuId(menus);
   let shoppingData = null;
   let scaleCovers = '';
 
@@ -39,11 +58,25 @@ export async function renderShoppingList(container, menuId) {
     }
   }
 
-  function countItems() {
-    if (!shoppingData) return 0;
+  // Groups holding only what still has to be bought.
+  function buyGroups() {
+    if (!shoppingData) return [];
+    return shoppingData.groups
+      .map(g => ({ category: g.category, items: g.items.filter(i => !i.in_stock) }))
+      .filter(g => g.items.length);
+  }
+
+  function stockedItems() {
+    if (!shoppingData) return [];
+    return shoppingData.groups
+      .flatMap(g => g.items.filter(i => i.in_stock))
+      .sort((a, b) => a.ingredient.localeCompare(b.ingredient));
+  }
+
+  function buyTotal() {
     let total = 0;
-    for (const group of shoppingData.groups) {
-      total += group.items.length;
+    for (const g of buyGroups()) {
+      for (const i of g.items) if (i.estimated_cost !== null) total += i.estimated_cost;
     }
     return total;
   }
@@ -57,30 +90,44 @@ export async function renderShoppingList(container, menuId) {
       });
     }
 
-    const total = countItems();
+    const groups = buyGroups();
+    const stocked = stockedItems();
+    const toBuy = groups.reduce((n, g) => n + g.items.length, 0);
+    const total = buyTotal();
 
     let html = `
       <div class="sl-summary">
         <div class="sl-summary-main">
-          <span class="sl-summary-need"><strong>${total}</strong> item${total !== 1 ? 's' : ''}</span>
+          <span class="sl-summary-need"><strong>${toBuy}</strong> to buy</span>
+          ${stocked.length ? `<span class="sl-summary-have">${stocked.length} in stock</span>
+            <button type="button" class="sl-clear-stock" id="sl-clear-stock">Untick all</button>` : ''}
         </div>
         <div class="sl-summary-cost">
-          Est. total: <strong>$${shoppingData.total_estimated_cost.toFixed(2)}</strong>
+          ${total > 0 ? `Est. <strong>$${total.toFixed(2)}</strong>` : 'No costs entered'}
         </div>
       </div>
     `;
 
-    for (const group of shoppingData.groups) {
+    if (!toBuy) {
+      html += '<p class="sl-all-done">Everything on this list is in stock.</p>';
+    }
+
+    for (const group of groups) {
       html += `<div class="sl-category">
-        <h3 class="sl-category-title">${escapeHtml(group.category.charAt(0).toUpperCase() + group.category.slice(1))}
-          <span class="sl-category-count">(${group.items.length})</span>
-        </h3>`;
+        <h3 class="sl-category-title">${escapeHtml(titleCase(group.category))}
+          <span class="sl-category-count">${group.items.length}</span>
+        </h3>
+        ${group.items.map(renderShoppingItem).join('')}
+      </div>`;
+    }
 
-      for (const item of group.items) {
-        html += renderShoppingItem(item);
-      }
-
-      html += '</div>';
+    if (stocked.length) {
+      html += `<div class="sl-category sl-category--have">
+        <h3 class="sl-category-title">In stock
+          <span class="sl-category-count">${stocked.length}</span>
+        </h3>
+        ${stocked.map(renderShoppingItem).join('')}
+      </div>`;
     }
 
     return html;
@@ -88,31 +135,60 @@ export async function renderShoppingList(container, menuId) {
 
   function renderShoppingItem(item) {
     return `
-      <div class="sl-item" data-ingredient-id="${item.ingredient_id}">
-        <div class="sl-item-body">
+      <label class="sl-item${item.in_stock ? ' sl-item--have' : ''}">
+        <input type="checkbox" class="sl-check" data-ingredient-id="${item.ingredient_id}" ${item.in_stock ? 'checked' : ''}
+          aria-label="${escapeHtml(item.ingredient)} in stock">
+        <span class="sl-item-qty">${escapeHtml(shoppingQty(item))}</span>
+        <span class="sl-item-main">
           <span class="sl-item-name">${escapeHtml(item.ingredient)}</span>
-          <span class="sl-item-qty">${escapeHtml(shoppingQty(item))}</span>
-          ${item.estimated_cost !== null ? `<span class="sl-item-cost">$${item.estimated_cost.toFixed(2)}</span>` : ''}
-        </div>
-        <div class="sl-item-detail">${escapeHtml(item.used_in.join(', '))}</div>
-      </div>
+          <span class="sl-item-detail">${escapeHtml(item.used_in.join(', '))}</span>
+        </span>
+        ${item.estimated_cost !== null ? `<span class="sl-item-cost">$${item.estimated_cost.toFixed(2)}</span>` : ''}
+      </label>
     `;
+  }
+
+  function findItem(ingredientId) {
+    for (const g of shoppingData?.groups || []) {
+      const hit = g.items.find(i => i.ingredient_id === ingredientId);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  async function toggleStock(ingredientId, inStock) {
+    const item = findItem(ingredientId);
+    if (!item) return;
+    item.in_stock = inStock;
+    renderContent();
+    try {
+      await updateIngredient(ingredientId, { in_stock: inStock });
+    } catch (err) {
+      item.in_stock = !inStock;
+      renderContent();
+      showToast(err.message || 'Could not save that tick', 'error');
+    }
+  }
+
+  async function clearStock() {
+    const stocked = stockedItems();
+    for (const item of stocked) item.in_stock = false;
+    renderContent();
+    try {
+      await clearIngredientStock();
+    } catch (err) {
+      for (const item of stocked) item.in_stock = true;
+      renderContent();
+      showToast(err.message || 'Could not clear the ticks', 'error');
+    }
   }
 
   function openPurchaseOrder() {
     if (!shoppingData) return;
 
-    const allItems = [];
-    for (const group of shoppingData.groups) {
-      if (group.items.length) allItems.push({ category: group.category, items: group.items });
-    }
-
-    let totalCost = 0;
-    for (const g of allItems) {
-      for (const i of g.items) {
-        if (i.estimated_cost !== null) totalCost += i.estimated_cost;
-      }
-    }
+    // Only what is being bought goes on the order.
+    const allItems = buyGroups();
+    const totalCost = buyTotal();
 
     const poDate = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
     const html = `
@@ -138,7 +214,7 @@ export async function renderShoppingList(container, menuId) {
             </thead>
             <tbody>
               ${allItems.map(g => `
-                <tr class="po-category-row"><td colspan="5">${escapeHtml(g.category.charAt(0).toUpperCase() + g.category.slice(1))}</td></tr>
+                <tr class="po-category-row"><td colspan="5">${escapeHtml(titleCase(g.category))}</td></tr>
                 ${g.items.map(item => `
                   <tr>
                     <td>${escapeHtml(item.ingredient)}</td>
@@ -165,7 +241,7 @@ export async function renderShoppingList(container, menuId) {
           <div class="td-form-actions" style="margin-top: 16px;">
             <button class="btn btn-secondary" id="po-print-btn">Print PO</button>
           </div>
-        ` : '<p>No items to order.</p>'}
+        ` : '<p>Nothing to order: everything is in stock.</p>'}
       </div>
     `;
 
@@ -187,10 +263,15 @@ export async function renderShoppingList(container, menuId) {
   }
 
   function coversMeta() {
+    const meta = [];
     if (shoppingData.covers) {
-      return [`<span class="ps-strong">${shoppingData.covers} covers</span>`, `${shoppingData.scale_factor}&times; scale`];
+      meta.push(`<span class="ps-strong">${shoppingData.covers} covers</span>`, `${shoppingData.scale_factor}&times; scale`);
+    } else if (shoppingData.expected_covers) {
+      meta.push(`${shoppingData.expected_covers} covers`);
     }
-    return shoppingData.expected_covers ? [`${shoppingData.expected_covers} covers`] : [];
+    const stocked = stockedItems().length;
+    if (stocked) meta.push(`${stocked} in stock, not listed`);
+    return meta;
   }
 
   // Tick-box list for walking the store room or the market.
@@ -199,20 +280,30 @@ export async function renderShoppingList(container, menuId) {
     printSheet({
       title: `Shopping List - ${shoppingData.menu_name}`,
       body: sheetHead({ kind: 'Shopping List', title: shoppingData.menu_name, meta: coversMeta() })
-        + shoppingTable(shoppingData.groups, { checks: true, usedIn: true, total: shoppingData.total_estimated_cost }),
+        + shoppingTable(buyGroups(), { checks: true, usedIn: true, total: buyTotal() }),
     });
   }
 
   function renderContent() {
     const listArea = container.querySelector('#sl-list');
-    if (!listArea) return;
+    if (!listArea || !activeMenuId) return;
     listArea.innerHTML = renderShoppingContent();
+  }
+
+  async function applyCovers(value) {
+    scaleCovers = value.trim();
+    await loadShoppingList();
+    renderContent();
   }
 
   async function renderPage() {
     await loadShoppingList();
 
-    // Pre-fill scale covers on first load if menu has expected_covers set
+    if (activeMenuId) {
+      try { localStorage.setItem(LAST_MENU_KEY, String(activeMenuId)); } catch { /* storage blocked */ }
+    }
+
+    // Pre-fill covers on first load if the menu has expected covers set
     if (shoppingData && shoppingData.expected_covers > 0 && !scaleCovers) {
       scaleCovers = String(shoppingData.expected_covers);
     }
@@ -231,18 +322,16 @@ export async function renderShoppingList(container, menuId) {
 
       <div class="sl-controls">
         <div class="sl-controls-left">
-          <select id="sl-menu-select" class="input sl-menu-select">
+          <select id="sl-menu-select" class="input sl-menu-select" aria-label="Menu">
             <option value="">— Choose a menu —</option>
             ${menuOptions}
           </select>
           ${activeMenuId ? `
             <div class="sl-scale-group">
-              <label for="sl-scale-covers">Scale to</label>
-              <input type="number" id="sl-scale-covers" class="input sl-scale-input" placeholder="covers" min="1" value="${escapeHtml(scaleCovers)}">
-              <span class="sl-scale-label">covers</span>
-              <button id="sl-scale-btn" class="btn btn-secondary btn-sm">Scale</button>
+              <label for="sl-scale-covers">Covers</label>
+              <input type="number" id="sl-scale-covers" class="input sl-scale-input" inputmode="numeric" placeholder="as built" min="1" value="${escapeHtml(scaleCovers)}">
               ${shoppingData && shoppingData.computed_covers > 0
-                ? `<span class="sl-scale-hint">Menu makes ${shoppingData.computed_covers} portions${shoppingData.expected_covers ? ` · ${shoppingData.expected_covers} expected` : ''}</span>`
+                ? `<span class="sl-scale-hint">Menu as built makes ${shoppingData.computed_covers} portions</span>`
                 : ''}
             </div>
           ` : ''}
@@ -252,8 +341,10 @@ export async function renderShoppingList(container, menuId) {
       <div id="sl-list">
         ${activeMenuId ? renderShoppingContent() : emptyStateHTML({
           icon: 'shopping',
-          title: 'No menu selected',
-          message: 'Select a menu to generate a shopping list.',
+          title: menus.length ? 'Choose a menu' : 'No menus yet',
+          message: menus.length
+            ? 'The list is worked out from the dishes on a menu.'
+            : 'Build a menu first, then come back for its shopping list.',
         })}
       </div>
     `;
@@ -265,44 +356,34 @@ export async function renderShoppingList(container, menuId) {
       await renderPage();
     });
 
-    // Scale button
-    container.querySelector('#sl-scale-btn')?.addEventListener('click', async () => {
-      scaleCovers = container.querySelector('#sl-scale-covers').value;
-      if (scaleCovers && parseInt(scaleCovers) > 0) {
-        await loadShoppingList();
-        renderContent();
-      }
+    // Covers: re-scale when the number is committed (blur, Enter or the stepper)
+    container.querySelector('#sl-scale-covers')?.addEventListener('change', (e) => applyCovers(e.target.value));
+
+    // Ticks and "Untick all" (delegated: the list re-renders on every change)
+    const listArea = container.querySelector('#sl-list');
+    listArea.addEventListener('change', (e) => {
+      const box = e.target.closest('.sl-check');
+      if (box) toggleStock(parseInt(box.dataset.ingredientId), box.checked);
+    });
+    listArea.addEventListener('click', (e) => {
+      if (e.target.closest('#sl-clear-stock')) clearStock();
     });
 
-    // Enter key on scale input
-    container.querySelector('#sl-scale-covers')?.addEventListener('keydown', async (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        scaleCovers = e.target.value;
-        if (scaleCovers && parseInt(scaleCovers) > 0) {
-          await loadShoppingList();
-          renderContent();
-        }
-      }
-    });
-
-    // Overflow menu (Purchase Order)
+    // Overflow menu
     const slOverflowSlot = container.querySelector('#sl-overflow-menu');
     if (slOverflowSlot) {
-      const overflowItems = [
+      slOverflowSlot.appendChild(createActionMenu([
         { label: 'Print List', onClick: () => printShoppingList() },
         { label: 'Purchase Order', onClick: () => openPurchaseOrder() },
-      ];
-      const menuTrigger = createActionMenu(overflowItems);
-      slOverflowSlot.appendChild(menuTrigger);
+      ]));
     }
   }
 
-  // Sync event listeners — refresh when ingredients or menus change
-  const syncEvents = ['sync:ingredient_updated', 'sync:ingredient_created', 'sync:menu_updated'];
+  // Sync — refresh the list when ingredients, dishes or the menu change elsewhere
+  const syncEvents = ['sync:ingredient_updated', 'sync:ingredient_created', 'sync:ingredients_stock_cleared', 'sync:menu_updated', 'sync:dish_updated'];
   const syncHandler = async () => {
     await loadShoppingList();
-    await renderPage();
+    renderContent();
   };
   for (const evt of syncEvents) {
     window.addEventListener(evt, syncHandler);

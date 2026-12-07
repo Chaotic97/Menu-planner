@@ -162,6 +162,12 @@ const MIGRATIONS = [
       END $$;
     `,
   },
+  {
+    // "Have it" tick on the shopping list. The column existed in the SQLite
+    // schema and was lost in the move to PostgreSQL.
+    version: 3,
+    sql: 'ALTER TABLE ingredients ADD COLUMN IF NOT EXISTS in_stock INTEGER NOT NULL DEFAULT 0',
+  },
 ];
 
 async function runMigrations(pool) {

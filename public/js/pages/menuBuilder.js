@@ -139,13 +139,7 @@ function buildMenuBuilderHTML(menu, state) {
       </div>
     </div>
 
-    ${!isHouse && menu.expected_covers ? `
-      <div class="mb-event-covers-bar">
-        <strong>${menu.expected_covers} covers</strong>
-        ${menu.sell_price ? `<span> &middot; $${Number(menu.sell_price).toFixed(2)}</span>` : ''}
-        ${menu.event_date ? `<span> &middot; ${escapeHtml(formatEventDate(menu.event_date))}</span>` : ''}
-      </div>
-    ` : ''}
+    ${renderMenuStats(menu, courses, styleLabel)}
 
     ${isHouse ? `
     <div class="mb-schedule-bar">
@@ -197,30 +191,7 @@ function buildMenuBuilderHTML(menu, state) {
       </div>
     </div>
 
-    ${menu.dishes.length ? `
-      ${(() => {
-        const totalBatches = menu.dishes.reduce((s, d) => s + d.servings, 0);
-        const totalPortions = menu.dishes.reduce((s, d) => s + (d.total_portions || d.servings), 0);
-        const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
-        const bl = menu.batch_label || 'batch';
-        const blPlural = pluralLabel(bl);
-        return `<div class="mb-summary-bar">
-          <span>${menu.dishes.length} dish${menu.dishes.length !== 1 ? 'es' : ''}</span>
-          ${courses.length ? `<span>|</span><span>${courses.length} ${styleLabel.toLowerCase()}${courses.length !== 1 ? 's' : ''}</span>` : ''}
-          <span>|</span>
-          <span>Total ${escapeHtml(blPlural)}: ${totalBatches}${hasMultiPortion ? ` (${totalPortions} portions)` : ''}</span>
-          <span>|</span>
-          <span class="mb-batch-label-group">
-            <label for="mb-batch-label-input" class="mb-batch-label-label">Call it:</label>
-            <input type="text" id="mb-batch-label-input" class="input mb-batch-label-input" value="${escapeHtml(menu.batch_label || '')}" placeholder="batch" maxlength="30">
-          </span>
-          ${(menu.all_allergens || []).length ? `
-            <span>|</span>
-            <span>Allergens: ${renderAllergenBadges(menu.all_allergens, true)}</span>
-          ` : ''}
-        </div>`;
-      })()}
-    ` : ''}
+    ${renderMenuFootnotes(menu)}
 
     <!-- Courses / Sections -->
     <div class="mc-courses-container" id="mc-courses-container">
@@ -262,6 +233,56 @@ function buildMenuBuilderHTML(menu, state) {
       ` : ''}
     </div>
   `;
+}
+
+// Covers, price, size and food cost of the menu, as one strip of figures.
+function renderMenuStats(menu, courses, styleLabel) {
+  const stats = [];
+  const money = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const stat = (label, value, note = '') =>
+    `<div class="mb-stat"><dt>${label}</dt><dd>${value}${note ? `<span class="mb-stat-note">${note}</span>` : ''}</dd></div>`;
+
+  if (menu.expected_covers) stats.push(stat('Covers', menu.expected_covers));
+  if (menu.sell_price) stats.push(stat(menu.expected_covers ? 'Price per cover' : 'Price', money(menu.sell_price)));
+
+  if (menu.dishes.length) {
+    const totalBatches = menu.dishes.reduce((s, d) => s + d.servings, 0);
+    const totalPortions = menu.dishes.reduce((s, d) => s + (d.total_portions || d.servings), 0);
+    const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
+    stats.push(stat('Dishes', menu.dishes.length,
+      courses.length ? `in ${courses.length} ${styleLabel.toLowerCase()}${courses.length !== 1 ? 's' : ''}` : ''));
+    stats.push(hasMultiPortion
+      ? stat(escapeHtml(capitalize(pluralLabel(menu.batch_label || 'batch'))), totalBatches, `${totalPortions} portions`)
+      : stat('Servings', totalBatches));
+
+    if (menu.total_food_cost > 0) {
+      const pct = menu.menu_food_cost_percent;
+      const pctClass = pct > 35 ? 'cost-badge-red' : pct > 30 ? 'cost-badge-yellow' : 'cost-badge-green';
+      const badge = pct !== undefined && pct !== null ? ` <span class="cost-badge ${pctClass}">${pct}%</span>` : '';
+      const perCover = menu.expected_covers ? `${money(menu.total_food_cost / menu.expected_covers)} a cover` : '';
+      stats.push(stat('Food cost', money(menu.total_food_cost) + badge, perCover));
+    } else {
+      stats.push(stat('Food cost', '<span class="mb-stat-empty">Not costed</span>'));
+    }
+  }
+
+  return stats.length ? `<dl class="mb-stats">${stats.join('')}</dl>` : '';
+}
+
+// Allergens across the menu, and what to call a batch when dishes are made in batches.
+function renderMenuFootnotes(menu) {
+  if (!menu.dishes.length) return '';
+  const hasMultiPortion = menu.dishes.some(d => (d.batch_yield || 1) > 1);
+  const allergens = menu.all_allergens || [];
+  if (!hasMultiPortion && !allergens.length) return '';
+  return `<div class="mb-summary-bar">
+    ${allergens.length ? `<span class="mb-summary-allergens"><span class="mb-summary-label">Contains</span>${renderAllergenBadges(allergens, true)}</span>` : ''}
+    ${hasMultiPortion ? `
+      <span class="mb-batch-label-group">
+        <label for="mb-batch-label-input" class="mb-batch-label-label">Call a batch</label>
+        <input type="text" id="mb-batch-label-input" class="input mb-batch-label-input" value="${escapeHtml(menu.batch_label || '')}" placeholder="batch" maxlength="30">
+      </span>` : ''}
+  </div>`;
 }
 
 // ---- Event Setup Functions ----
@@ -331,7 +352,7 @@ function setupEditMenuModal(container, menuId, isHouse, ctx) {
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label for="edit-sell-price">Sell Price ($)</label>
+              <label for="edit-sell-price">Price per cover ($)</label>
               <input type="number" id="edit-sell-price" class="input" step="0.01" min="0" value="${menu.sell_price || ''}">
             </div>
             <div class="form-group">

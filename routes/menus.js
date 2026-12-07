@@ -7,6 +7,13 @@ const asyncHandler = require('../middleware/asyncHandler');
 
 const router = express.Router();
 
+// sell_price is the price per cover. With expected covers set, the menu's
+// food cost is for the whole event, so it is measured against the whole take.
+function menuRevenue(menu) {
+  if (!menu.sell_price || menu.sell_price <= 0) return 0;
+  return menu.sell_price * (menu.expected_covers > 0 ? menu.expected_covers : 1);
+}
+
 const VALID_MENU_TYPES = ['standard', 'event'];
 const VALID_SERVICE_STYLES = ['coursed', 'alacarte'];
 
@@ -103,8 +110,9 @@ router.get('/', asyncHandler(async (req, res) => {
       }
       menu.total_food_cost = round2(totalFoodCost);
 
-      if (menu.sell_price && menu.sell_price > 0) {
-        menu.menu_food_cost_percent = round2((totalFoodCost / menu.sell_price) * 100);
+      const revenue = menuRevenue(menu);
+      if (revenue > 0) {
+        menu.menu_food_cost_percent = round2((totalFoodCost / revenue) * 100);
       }
     }
   }
@@ -207,14 +215,14 @@ router.get('/:id', asyncHandler(async (req, res) => {
   menu.total_food_cost = round2(totalFoodCost);
 
   // Menu-level costing
-  if (menu.sell_price && menu.sell_price > 0) {
-    menu.menu_food_cost_percent = round2((totalFoodCost / menu.sell_price) * 100);
+  const revenue = menuRevenue(menu);
+  if (revenue > 0) {
+    menu.menu_revenue = round2(revenue);
+    menu.menu_food_cost_percent = round2((totalFoodCost / revenue) * 100);
 
-    // Per-dish percentage of sell price
+    // Per-dish share of the take
     for (const dish of menu.dishes) {
-      dish.percent_of_menu_price = menu.sell_price > 0
-        ? round2((dish.cost_total / menu.sell_price) * 100)
-        : null;
+      dish.percent_of_menu_price = round2((dish.cost_total / revenue) * 100);
     }
   }
 

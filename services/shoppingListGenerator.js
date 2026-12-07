@@ -59,6 +59,7 @@ async function generateShoppingList(menuId) {
       i.base_unit,
       i.category,
       i.g_per_ml,
+      i.in_stock,
       d.name AS dish_name
     FROM menu_dishes md
     JOIN dishes d ON d.id = md.dish_id
@@ -84,6 +85,7 @@ async function generateShoppingList(menuId) {
         unit_cost: row.unit_cost,
         base_unit: row.base_unit,
         g_per_ml: row.g_per_ml,
+        in_stock: !!row.in_stock,
         uses: [],
       };
     }
@@ -141,6 +143,7 @@ async function generateShoppingList(menuId) {
       total_quantity: item.total_quantity,
       unit: item.unit,
       estimated_cost: item.estimated_cost,
+      in_stock: item.in_stock,
       uses: item.uses,
       used_in: item.uses.map(describeUse),
     };

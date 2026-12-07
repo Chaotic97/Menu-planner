@@ -3,6 +3,7 @@ const { getDb } = require('../db/database');
 const { updateIngredientAllergens } = require('../services/allergenDetector');
 const asyncHandler = require('../middleware/asyncHandler');
 
+const VALID_CATEGORIES = ['produce', 'dairy', 'meat', 'seafood', 'dry goods', 'spices', 'oils', 'other'];
 const VALID_ALLERGENS = ['celery','crustaceans','eggs','fish','gluten','lupin','milk','molluscs','mustard','nuts','peanuts','sesame','soy','sulphites'];
 
 const router = express.Router();
@@ -60,7 +61,10 @@ router.post('/', asyncHandler(async (req, res) => {
   const db = await getDb();
   const { name, unit_cost, base_unit, category, g_per_ml } = req.body;
 
-  if (!name) return res.status(400).json({ error: 'Name is required' });
+  if (!name || typeof name !== 'string' || !name.trim()) return res.status(400).json({ error: 'Name is required' });
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ error: `Category must be one of: ${VALID_CATEGORIES.join(', ')}` });
+  }
   if (unit_cost !== undefined && (typeof unit_cost !== 'number' || isNaN(unit_cost) || unit_cost < 0)) {
     return res.status(400).json({ error: 'unit_cost must be a non-negative number' });
   }
@@ -101,13 +105,19 @@ router.post('/', asyncHandler(async (req, res) => {
 // PUT /api/ingredients/:id - Update ingredient
 router.put('/:id', asyncHandler(async (req, res) => {
   const db = await getDb();
-  const { name, unit_cost, base_unit, category, g_per_ml } = req.body;
+  const { name, unit_cost, base_unit, category, g_per_ml, in_stock } = req.body;
 
   if (unit_cost !== undefined && (typeof unit_cost !== 'number' || isNaN(unit_cost) || unit_cost < 0)) {
     return res.status(400).json({ error: 'unit_cost must be a non-negative number' });
   }
   if (g_per_ml !== undefined && g_per_ml !== null && (typeof g_per_ml !== 'number' || isNaN(g_per_ml) || g_per_ml <= 0)) {
     return res.status(400).json({ error: 'g_per_ml must be a positive number or null' });
+  }
+  if (category && !VALID_CATEGORIES.includes(category)) {
+    return res.status(400).json({ error: `Category must be one of: ${VALID_CATEGORIES.join(', ')}` });
+  }
+  if (in_stock !== undefined && typeof in_stock !== 'boolean' && in_stock !== 0 && in_stock !== 1) {
+    return res.status(400).json({ error: 'in_stock must be true or false' });
   }
 
   const updates = [];
@@ -117,6 +127,7 @@ router.put('/:id', asyncHandler(async (req, res) => {
   if (base_unit) { updates.push('base_unit = ?'); params.push(base_unit); }
   if (category) { updates.push('category = ?'); params.push(category); }
   if (g_per_ml !== undefined) { updates.push('g_per_ml = ?'); params.push(g_per_ml); }
+  if (in_stock !== undefined) { updates.push('in_stock = ?'); params.push(in_stock ? 1 : 0); }
 
   if (!updates.length) return res.status(400).json({ error: 'Nothing to update' });
 
@@ -131,6 +142,14 @@ router.put('/:id', asyncHandler(async (req, res) => {
 
   req.broadcast('ingredient_updated', { id: parseInt(req.params.id) }, req.headers['x-client-id']);
   res.json({ success: true });
+}));
+
+// POST /api/ingredients/clear-stock - Untick every "have it" mark (new shopping trip)
+router.post('/clear-stock', asyncHandler(async (req, res) => {
+  const db = await getDb();
+  const result = await db.prepare('UPDATE ingredients SET in_stock = 0 WHERE in_stock <> 0').run();
+  req.broadcast('ingredients_stock_cleared', { cleared: result.changes }, req.headers['x-client-id']);
+  res.json({ cleared: result.changes });
 }));
 
 // GET /api/ingredients/:id/allergens - Get allergens for single ingredient

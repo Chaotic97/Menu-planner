@@ -330,8 +330,10 @@ export async function renderToday(container) {
           ${(data.progress?.total || 0) === 0
             ? emptyStateHTML({
                 icon: 'tasks',
-                title: 'Nothing scheduled today',
-                message: 'Generate a prep list from one of your menus to fill your day, or add a task manually.',
+                title: (data.overdue || []).length ? 'Nothing new for today' : 'Nothing scheduled today',
+                message: (data.overdue || []).length
+                  ? 'Only the overdue items above are waiting. Generate a prep list from a menu to plan the rest of the day.'
+                  : 'Generate a prep list from one of your menus to fill your day, or add a task manually.',
                 actionLabel: 'Generate a prep list',
                 actionId: 'ty-generate-empty',
               })

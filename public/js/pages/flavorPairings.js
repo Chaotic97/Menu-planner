@@ -1,38 +1,5 @@
 import { FLAVOR_PAIRINGS, CATEGORIES } from '../data/flavorPairings.js';
 
-// Category colour palette — dark enough to read as text on light backgrounds
-const CATEGORY_COLORS = {
-  'Poultry':            '#d97706',
-  'Protein':            '#dc2626',
-  'Fish':               '#2563eb',
-  'Shellfish':          '#0891b2',
-  'Vegetable':          '#16a34a',
-  'Vegetable / Fruit':  '#65a30d',
-  'Starch':             '#7c3aed',
-  'Herb':               '#65a30d',
-  'Aromatic':           '#7c3aed',
-  'Aromatic / Spice':   '#ea580c',
-  'Spice':              '#ea580c',
-  'Fat / Dairy':        '#ca8a04',
-  'Dairy':              '#ca8a04',
-  'Acid / Citrus':      '#ca8a04',
-  'Acid':               '#65a30d',
-  'Condiment / Umami':  '#be123c',
-  'Luxury / Umami':     '#b45309',
-  'Fruit':              '#db2777',
-  'Fruit / Citrus':     '#c2410c',
-  'Nut':                '#92400e',
-  'Legume':             '#4b5563',
-  'Sweet / Bitter':     '#374151',
-  'Sweet / Aromatic':   '#be185d',
-  'Sweet':              '#be185d',
-  'Grain':              '#92400e',
-};
-
-function getCatColor(category) {
-  return CATEGORY_COLORS[category] || 'var(--primary)';
-}
-
 export function renderFlavorPairings(container) {
   let selectedItem = null;
   let filterCategory = '';
@@ -60,8 +27,7 @@ export function renderFlavorPairings(container) {
 
     <div class="fp-detail" id="fp-detail">
       <div class="fp-detail-placeholder">
-        <div style="font-size:3rem;margin-bottom:12px;">🍋</div>
-        <p>Select an ingredient above to see its flavor pairings</p>
+        <p>Pick an ingredient above to see what it pairs with.</p>
       </div>
     </div>
   `;
@@ -81,15 +47,10 @@ export function renderFlavorPairings(container) {
 
   function ingredientChipHtml(item) {
     const isActive = selectedItem?.id === item.id;
-    const color = getCatColor(item.category);
-    const activeStyle = isActive
-      ? `background:${color}; border-color:${color}; color:#fff;`
-      : `border-color:${color}40;`;
     return `<button
       class="fp-ingredient-chip${isActive ? ' active' : ''}"
       data-id="${item.id}"
-      data-cat="${item.category}"
-      style="${activeStyle}"
+      aria-pressed="${isActive}"
     >${item.name}</button>`;
   }
 
@@ -118,7 +79,7 @@ export function renderFlavorPairings(container) {
       }
       stripEl.innerHTML = Object.entries(grouped).map(([cat, catItems]) => `
         <div class="fp-strip-group">
-          <div class="fp-strip-label" style="color:${getCatColor(cat)}">${cat}</div>
+          <div class="fp-strip-label">${cat}</div>
           <div class="fp-strip-chips">
             ${catItems.map(item => ingredientChipHtml(item)).join('')}
           </div>
@@ -147,16 +108,7 @@ export function renderFlavorPairings(container) {
     stripEl.querySelectorAll('.fp-ingredient-chip').forEach(btn => {
       const isActive = btn.dataset.id === selectedItem?.id;
       btn.classList.toggle('active', isActive);
-      const color = getCatColor(btn.dataset.cat);
-      if (isActive) {
-        btn.style.background = color;
-        btn.style.borderColor = color;
-        btn.style.color = '#fff';
-      } else {
-        btn.style.background = '';
-        btn.style.borderColor = color + '40';
-        btn.style.color = '';
-      }
+      btn.setAttribute('aria-pressed', String(isActive));
     });
   }
 
@@ -166,14 +118,12 @@ export function renderFlavorPairings(container) {
     if (!selectedItem) {
       detailEl.innerHTML = `
         <div class="fp-detail-placeholder">
-          <div style="font-size:3rem;margin-bottom:12px;">🍋</div>
-          <p>Select an ingredient above to see its flavor pairings</p>
+          <p>Pick an ingredient above to see what it pairs with.</p>
         </div>`;
       return;
     }
 
     const item = selectedItem;
-    const color = getCatColor(item.category);
     const prevItem = navHistory.length ? navHistory[navHistory.length - 1] : null;
 
     detailEl.innerHTML = `
@@ -183,9 +133,9 @@ export function renderFlavorPairings(container) {
         </div>
       ` : ''}
 
-      <div class="fp-detail-header" style="border-left-color:${color}">
+      <div class="fp-detail-header">
+        <div class="fp-detail-cat">${item.category}</div>
         <div class="fp-detail-name">${item.name}</div>
-        <div class="fp-detail-cat" style="color:${color}">${item.category}</div>
       </div>
 
       ${item.flavor_profile?.length ? `
@@ -193,8 +143,7 @@ export function renderFlavorPairings(container) {
           <h3>Flavor Profile</h3>
           <div class="fp-flavor-tags">
             ${item.flavor_profile.map(f => `
-              <span class="fp-flavor-tag"
-                    style="background:${color}18; color:${color}; border-color:${color}40;">${f}</span>
+              <span class="fp-flavor-tag">${f}</span>
             `).join('')}
           </div>
         </div>
@@ -202,7 +151,7 @@ export function renderFlavorPairings(container) {
 
       ${item.notes ? `
         <div class="fp-section">
-          <p class="fp-notes" style="border-left-color:${color}">${item.notes}</p>
+          <p class="fp-notes">${item.notes}</p>
         </div>
       ` : ''}
 
@@ -214,11 +163,10 @@ export function renderFlavorPairings(container) {
               p.name.toLowerCase() === pair.toLowerCase() ||
               p.id === pair.toLowerCase().replace(/\s+/g, '-')
             );
-            const chipColor = linked ? getCatColor(linked.category) : '';
             return `<button
               class="fp-pairing-chip${linked ? ' has-detail' : ''}"
               data-id="${linked?.id || ''}"
-              ${linked ? `style="border-color:${chipColor}; color:${chipColor};"` : ''}
+              ${linked ? '' : 'disabled'}
             >${pair}${linked ? '<span class="fp-chip-arrow">→</span>' : ''}</button>`;
           }).join('')}
         </div>

@@ -83,7 +83,8 @@ export async function renderTodoView(container, menuId) {
     const menuBadge = task.menu_name
       ? `<span class="td-badge td-badge-menu">${escapeHtml(task.menu_name)}</span>`
       : '';
-    const descriptionLine = task.description
+    // Generated prep tasks often carry the dish name as both title and description.
+    const descriptionLine = task.description && task.description.trim().toLowerCase() !== String(task.title || '').trim().toLowerCase()
       ? `<div class="td-task-desc">${escapeHtml(task.description)}</div>`
       : '';
 
